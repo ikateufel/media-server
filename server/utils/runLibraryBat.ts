@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { createError } from 'h3'
 import { isVideoFileName } from '#shared/videoExtensions'
 
@@ -16,6 +16,41 @@ async function hasDirectVideoFiles(dir: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** Extensões que o `trailer.bat` varre (`for %%f in (*.mp4 *.mkv ...)`). */
+const TRAILER_BAT_EXTS = new Set(['.mp4', '.mkv', '.m4v', '.avi', '.mov', '.webm', '.wmv'])
+
+/**
+ * Mesma regra do `trailer.bat`: vídeo direto na pasta, sem `zz_` no nome, sem `trailers/<nome>.mp4`.
+ * Pastas sem nenhum em falta não precisam do .bat — cada arranque custa ~1,5 s (ffmpeg-on-path + teste NVENC),
+ * o que em bibliotecas com centenas de subpastas dava vários minutos de trabalho inútil.
+ */
+async function hasVideosMissingTrailer(dir: string): Promise<boolean> {
+  let entries: Awaited<ReturnType<typeof readdir>>
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  let trailerNames: Set<string> | null = null
+  for (const e of entries) {
+    if (!e.isFile()) continue
+    const ext = extname(e.name).toLowerCase()
+    if (!TRAILER_BAT_EXTS.has(ext)) continue
+    if (e.name.toLowerCase().includes('zz_')) continue
+    if (!trailerNames) {
+      try {
+        const t = await readdir(join(dir, 'trailers'))
+        trailerNames = new Set(t.map((n) => n.toLowerCase()))
+      } catch {
+        trailerNames = new Set()
+      }
+    }
+    const stem = e.name.slice(0, e.name.length - ext.length)
+    if (!trailerNames.has(`${stem}.mp4`.toLowerCase())) return true
+  }
+  return false
 }
 
 /**
@@ -189,7 +224,18 @@ export async function runLibraryBatForLibrary(opts: {
   onSpawn?: (pid: number | null) => void
   onLine?: (stream: 'stdout' | 'stderr', line: string) => void
 }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const roots = await computeBatRunRoots(opts.libraryRoot)
+  const allRoots = await computeBatRunRoots(opts.libraryRoot)
+  let roots = allRoots
+  if (opts.kind === 'trailers') {
+    roots = []
+    for (const r of allRoots) {
+      if (await hasVideosMissingTrailer(r)) roots.push(r)
+    }
+    opts.onLine?.(
+      'stdout',
+      `[SCOPE] ${allRoots.length - roots.length} de ${allRoots.length} pastas já têm todos os trailers — ignoradas; ${roots.length} a processar.`,
+    )
+  }
   let stdout = ''
   let stderr = ''
   let exitCode = 0

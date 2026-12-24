@@ -19,5 +19,6 @@
     "tab.activeForeground": "#ffffff",
     "panel.background": "#0b1f3a",
     "panel.border": "#f5b942"
-  }
+  },
+  "python.terminal.useEnvFile": true
 }

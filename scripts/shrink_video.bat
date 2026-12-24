@@ -18,7 +18,9 @@ set "H_MIN=720"
 set "OUT_DIR=shrinked"
 set "VIDEO_IN="
 set "FORCE=0"
-set "CODEC_MODE=auto"
+set "CODEC_MODE=hevc_nvenc"
+rem Qualidade: fast (antigo, p2 CQ30), balanced (predef.) ou high
+set "QUALITY=balanced"
 set "PRIORITIZE_SIZE=0"
 set "ENCODER_LABEL="
 set "SKIP_PAUSE=1"
@@ -116,6 +118,21 @@ echo %~1| findstr /R /C:"^--codec=" >nul && (
     shift
     goto :parse_args
 )
+if /I "%~1"=="--quality" (
+    if "%~2"=="" (
+        echo [ERRO] --quality requer um valor ^(fast, balanced, high^).
+        exit /b 1
+    )
+    set "QUALITY=%~2"
+    shift
+    shift
+    goto :parse_args
+)
+echo %~1| findstr /R /C:"^--quality=" >nul && (
+    for /f "tokens=2 delims==" %%Q in ("%~1") do set "QUALITY=%%Q"
+    shift
+    goto :parse_args
+)
 if /I "%~1"=="--prioritize-size" (
     set "PRIORITIZE_SIZE=1"
     shift
@@ -144,6 +161,7 @@ goto :parse_args
 if defined VP_SHRINK_HEIGHT set "H_OUT=%VP_SHRINK_HEIGHT%"
 if defined VP_SHRINK_SPEED call :apply_speed "%VP_SHRINK_SPEED%"
 if defined VP_SHRINK_CODEC set "CODEC_MODE=%VP_SHRINK_CODEC%"
+if defined VP_SHRINK_QUALITY set "QUALITY=%VP_SHRINK_QUALITY%"
 if /I "%VP_SHRINK_PRIORITIZE_SIZE%"=="1" set "PRIORITIZE_SIZE=1"
 if /I "%VP_SHRINK_FORCE%"=="1" set "FORCE=1"
 set "VIDEO_IN=%VP_SHRINK_INPUT%"
@@ -151,6 +169,12 @@ goto :args_done
 
 :args_done
 if not defined VIDEO_IN goto :missing_video
+if /I "%QUALITY%"=="fast" goto :quality_ok
+if /I "%QUALITY%"=="balanced" goto :quality_ok
+if /I "%QUALITY%"=="high" goto :quality_ok
+echo [AVISO] qualidade invalida "%QUALITY%" - usa balanced
+set "QUALITY=balanced"
+:quality_ok
 call :literal_exists "%VIDEO_IN%" _VP_EXISTS
 if not "%_VP_EXISTS%"=="1" goto :video_not_found
 goto :video_found
@@ -206,7 +230,8 @@ exit /b 0
 :after_shrinked_check
 
 pushd "%VP_SCRIPTS_DIR%"
-call ffmpeg-on-path.bat
+rem Caminho absoluto: com NoDefaultCurrentDirectoryInExePath=1 no ambiente o cmd nao acha .bat na pasta atual.
+call "%VP_SCRIPTS_DIR%ffmpeg-on-path.bat"
 set "RC=%errorlevel%"
 popd
 if %RC% NEQ 0 (
@@ -269,13 +294,13 @@ set "AF_CHAIN=aformat=sample_rates=48000:channel_layouts=stereo,aresample=async=
 if "%SCALE_MODE%"=="0" goto :vf_no_scale
 if not defined SRC_H goto :vf_unknown_h
 if "%SRC_H%"=="" goto :vf_unknown_h
-set "VF_CHAIN=setpts=PTS/%vel%,scale=-2:%H_EFFECTIVE%:flags=bilinear"
+set "VF_CHAIN=setpts=PTS/%vel%,scale=-2:%H_EFFECTIVE%:flags=lanczos"
 goto :vf_done
 :vf_no_scale
 set "VF_CHAIN=setpts=PTS/%vel%"
 goto :vf_done
 :vf_unknown_h
-set "VF_CHAIN=setpts=PTS/%vel%,scale=-2:min(ih\,%H_OUT%):flags=bilinear"
+set "VF_CHAIN=setpts=PTS/%vel%,scale=-2:min(ih\,%H_OUT%):flags=lanczos"
 :vf_done
 call :literal_del "%outFile%"
 
@@ -295,6 +320,7 @@ if defined SRC_VCODEC set "META_ARGS=%META_ARGS% -metadata vp_shrink_src_codec=%
 set "META_ARGS=%META_ARGS% -metadata vp_shrink_bitrate_mode=fast"
 if not defined TARGET_A_K set "TARGET_A_K=128"
 call :apply_fast_encode_bitrate_cap
+call :apply_quality_profile
 set "FLOG=%TEMP%\vp-shrink_%RANDOM%_%RANDOM%.log"
 set "VP_SHRINK_OUT=%outFile%"
 call :invoke_vp_encode
@@ -812,6 +838,52 @@ if /I "%ENCODER_KIND%"=="libx265" (
 echo [AVISO] bitrate origem desconhecido — encoder CQ/CRF (sem alvo VBR)
 set "TARGET_V_K="
 :bitrate_done
+exit /b 0
+
+:apply_quality_profile
+rem fast = 1a passagem antiga (p2, CQ30, teto 88%%). balanced/high = CQ menor, teto de bitrate maior, temporal-aq e lookahead.
+set "META_ARGS=%META_ARGS% -metadata vp_shrink_quality=%QUALITY%"
+if /I "%QUALITY%"=="fast" exit /b 0
+set "_Q_CAP="
+set "_Q_HMAX="
+rem Teto de bitrate por segundo vs origem. A 1.5x cada quadro tem mais movimento:
+rem com 88%% (antigo) o encoder ficava preso no teto e pixelava nas cenas com movimento.
+rem H.264: balanced 120%%, high 150%%. HEVC (mais eficiente): balanced 100%%, high 125%%.
+if not defined SRC_V_KBPS goto :qp_cap_done
+if %SRC_V_KBPS% LSS 400 goto :qp_cap_done
+set "_Q_PCT=120"
+if /I "%QUALITY%"=="high" set "_Q_PCT=150"
+if /I "%ENCODER_KIND%"=="hevc_nvenc" set "_Q_PCT=100"
+if /I "%ENCODER_KIND%"=="libx265" set "_Q_PCT=100"
+if /I "%QUALITY%"=="high" if /I "%ENCODER_KIND%"=="hevc_nvenc" set "_Q_PCT=125"
+if /I "%QUALITY%"=="high" if /I "%ENCODER_KIND%"=="libx265" set "_Q_PCT=125"
+set /a _Q_HMAX=SRC_V_KBPS * _Q_PCT / 100
+set /a _Q_HBUF=_Q_HMAX * 2
+set "_Q_CAP=-maxrate %_Q_HMAX%k -bufsize %_Q_HBUF%k"
+:qp_cap_done
+rem Sem spatial-aq nem multipass: nos testes (VMAF, 2026-12) p2 + temporal-aq teve a melhor nota
+rem e o dobro da velocidade de p5/p7 com multipass, com o mesmo teto de bitrate.
+set "_Q_AQ=-temporal-aq 1 -rc-lookahead 20"
+if /I "%QUALITY%"=="high" set "_Q_AQ=-temporal-aq 1 -rc-lookahead 32"
+if /I "%QUALITY%"=="high" goto :qp_high
+if /I "%ENCODER_KIND%"=="h264_nvenc" set "VENC_ARGS=-c:v h264_nvenc -preset p2 -tune hq -rc vbr -cq 24 -b:v 0 %_Q_CAP% %_Q_AQ% -profile:v high"
+if /I "%ENCODER_KIND%"=="hevc_nvenc" set "VENC_ARGS=-c:v hevc_nvenc -preset p2 -tune hq -rc vbr -cq 26 -b:v 0 %_Q_CAP% %_Q_AQ% -tag:v hvc1"
+if /I "%ENCODER_KIND%"=="libx264" set "VENC_ARGS=-c:v libx264 -preset medium -crf 21 %_Q_CAP% -profile:v high"
+if /I "%ENCODER_KIND%"=="libx265" set "VENC_ARGS=-c:v libx265 -preset medium -crf 24 %_Q_CAP% -tag:v hvc1"
+goto :qp_done
+:qp_high
+if /I "%ENCODER_KIND%"=="h264_nvenc" set "VENC_ARGS=-c:v h264_nvenc -preset p2 -tune hq -rc vbr -cq 21 -b:v 0 %_Q_CAP% %_Q_AQ% -profile:v high"
+if /I "%ENCODER_KIND%"=="hevc_nvenc" set "VENC_ARGS=-c:v hevc_nvenc -preset p2 -tune hq -rc vbr -cq 23 -b:v 0 %_Q_CAP% %_Q_AQ% -tag:v hvc1"
+if /I "%ENCODER_KIND%"=="libx264" set "VENC_ARGS=-c:v libx264 -preset slow -crf 19 %_Q_CAP% -profile:v high"
+if /I "%ENCODER_KIND%"=="libx265" set "VENC_ARGS=-c:v libx265 -preset slow -crf 22 %_Q_CAP% -tag:v hvc1"
+:qp_done
+set "ENCODER_LABEL=%ENCODER_KIND% qualidade %QUALITY%"
+echo [META] qualidade %QUALITY%: %VENC_ARGS%
+set "_Q_CAP="
+set "_Q_AQ="
+set "_Q_HMAX="
+set "_Q_HBUF="
+set "_Q_PCT="
 exit /b 0
 
 :apply_fast_encode_bitrate_cap

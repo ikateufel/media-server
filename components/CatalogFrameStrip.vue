@@ -9,8 +9,10 @@ const props = withDefaults(
     maxSlots?: number
     /** Frame (0..11) usado como imagem única quando `maxSlots` = 1. */
     coverSlot?: number
+    /** Frames (0..11) escolhidos para a grelha 2×2, por posição; vazio = automáticos (0..3). */
+    coverSlots?: number[]
   }>(),
-  { maxSlots: 4, coverSlot: 0 },
+  { maxSlots: 4, coverSlot: 0, coverSlots: () => [] },
 )
 
 const catalogFrameSlots = computed(() => {
@@ -22,7 +24,14 @@ const singleFrameMode = computed(() => catalogFrameSlots.value.length === 1)
 
 /** Slot do JPEG a pedir: em modo de imagem única usa a capa escolhida. */
 function frameSlotFor(slot: number): number {
-  return singleFrameMode.value ? props.coverSlot : slot
+  if (singleFrameMode.value) return props.coverSlot
+  const chosen = props.coverSlots ?? []
+  if (!chosen.length) return slot
+  if (slot < chosen.length) return chosen[slot]!
+  // completa as posições em falta com frames automáticos ainda não usados
+  const free: number[] = []
+  for (let n = 0; free.length < 4; n++) if (!chosen.includes(n)) free.push(n)
+  return free[slot - chosen.length]!
 }
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -116,8 +125,16 @@ function attachIntersectionObserver() {
   io.observe(el)
 }
 
+// Fontes separadas: o Vue compara cada valor com Object.is. Um getter que devolve
+// um array novo dispara sempre que o pai re-renderiza (ex.: `coverSlots` vazio
+// recriado a cada render), o que resetava os frames e fazia a grelha piscar.
 watch(
-  () => [props.previewRel, props.sessionIndex, props.maxSlots] as const,
+  [
+    () => props.previewRel,
+    () => props.sessionIndex,
+    () => props.maxSlots,
+    () => (props.coverSlots ?? []).join(','),
+  ],
   () => {
     resetFrameState()
     void nextTick(() => attachIntersectionObserver())

@@ -95,7 +95,8 @@ exit /b 0
 :after_edited_check
 
 pushd "!VP_SCRIPTS_DIR!"
-call ffmpeg-on-path.bat
+rem Caminho absoluto: com NoDefaultCurrentDirectoryInExePath=1 no ambiente o cmd nao acha .bat na pasta atual.
+call "!VP_SCRIPTS_DIR!ffmpeg-on-path.bat"
 set "RC=!errorlevel!"
 popd
 if !RC! NEQ 0 (
@@ -214,8 +215,12 @@ if !SEG_COUNT! LEQ 0 (
 if exist "!outFile!" del "!outFile!" >nul 2>&1
 
 echo [UNIR] a juntar !SEG_COUNT! segmento(s)...
+REM Marca propria do editor (diferente de vp_shrink, que vem do original se existir).
+set "EDIT_META=-metadata vp_edit=1 -metadata vp_edit_speed=!vel! -metadata vp_edit_segments=!SEG_COUNT!"
+if "!SCALE_MODE!"=="1" set "EDIT_META=!EDIT_META! -metadata vp_edit_height=!H_OUT!"
 set "clog=!EDIT_TEMP!\concat_!tid!.log"
-"!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -c copy "!outFile!" >"!clog!" 2>&1
+REM Metadados do original (ex.: vp_shrink) + marca vp_edit; use_metadata_tags para o MP4 os guardar.
+"!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -i "!ORIG!" -map_metadata 1 !EDIT_META! -map 0:v -map 0:a? -c copy -movflags +use_metadata_tags "!outFile!" >"!clog!" 2>&1
 set "CONCAT_OK=0"
 if not errorlevel 1 if exist "!outFile!" (
     "!FFPROBE!" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "!outFile!" >nul 2>&1
@@ -229,9 +234,9 @@ if "!CONCAT_OK!"=="1" (
 
 echo [AVISO] -c copy falhou — uniao com re-encoding...
 if "!HAS_A!"=="1" (
-    "!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -vf format=yuv420p -c:v libx264 -preset superfast -tune zerolatency -crf 26 -c:a aac -b:a 128k -movflags +faststart "!outFile!" >"!clog!" 2>&1
+    "!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -i "!ORIG!" -map_metadata 1 !EDIT_META! -map 0:v -map 0:a? -vf format=yuv420p -c:v libx264 -preset superfast -tune zerolatency -crf 26 -c:a aac -b:a 128k -movflags +faststart+use_metadata_tags "!outFile!" >"!clog!" 2>&1
 ) else (
-    "!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -vf format=yuv420p -c:v libx264 -preset superfast -tune zerolatency -crf 26 -an -movflags +faststart "!outFile!" >"!clog!" 2>&1
+    "!FFMPEG!" -y -hide_banner -loglevel error -fflags +genpts -f concat -safe 0 -i "!LISTA!" -i "!ORIG!" -map_metadata 1 !EDIT_META! -map 0:v -vf format=yuv420p -c:v libx264 -preset superfast -tune zerolatency -crf 26 -an -movflags +faststart+use_metadata_tags "!outFile!" >"!clog!" 2>&1
 )
 set "CONCAT_OK=0"
 if not errorlevel 1 if exist "!outFile!" (

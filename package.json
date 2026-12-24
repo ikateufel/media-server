@@ -23,6 +23,7 @@
     "migrate-legacy-trailers": "tsx scripts/migrate-legacy-trailers-previews.ts",
     "backfill-favorite-at": "tsx scripts/backfill-favorite-at.ts",
     "warm-preview-cache": "tsx scripts/warm-preview-frame-cache.ts",
+    "backfill-process-meta": "tsx scripts/backfill-process-meta.ts",
     "shrink-folder": "node scripts/shrink-folder.mjs",
     "shrink-downloaded": "node scripts/shrink-downloaded.mjs",
     "clear-thumb-caches": "tsx scripts/clear-thumb-caches.ts",

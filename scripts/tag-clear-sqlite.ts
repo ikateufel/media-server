@@ -7,6 +7,7 @@
  *
  * Flags:
  *   --all        Apaga TUDO, incluindo tags manuais (comportamento antigo).
+ *   --session=N  Só a sessão N (sem isto limpa TODAS as bibliotecas).
  *
  * Uso: npx tsx scripts/tag-clear-sqlite.ts
  *      npm run clear-tags
@@ -26,7 +27,15 @@ function ensureIsManualColumn(d: DatabaseSync) {
 }
 
 function main() {
-  const wipeAll = process.argv.slice(2).some((a) => a === '--all')
+  const argv = process.argv.slice(2)
+  const wipeAll = argv.some((a) => a === '--all')
+  const sessionArg = argv.map((a) => a.match(/^--session=(\d+)$/)).find(Boolean)
+  const onlySession = sessionArg ? Number(sessionArg[1]) : null
+  /** Filtro SQL da sessão; vazio = todas as bibliotecas. */
+  const where = (extra: string) => {
+    const parts = [extra, onlySession !== null ? `session = ${onlySession}` : ''].filter(Boolean)
+    return parts.length ? ` WHERE ${parts.join(' AND ')}` : ''
+  }
 
   if (!existsSync(dbPath)) {
     console.log('Nada a fazer: nao existe', dbPath)
@@ -49,11 +58,11 @@ function main() {
       (d.prepare('SELECT COUNT(*) AS c FROM tags').get() as { c: number } | undefined)?.c ?? 0
 
     d.exec('BEGIN IMMEDIATE')
-    if (wipeAll) {
+    if (wipeAll && onlySession === null) {
       d.exec('DELETE FROM video_tags')
       d.exec('DELETE FROM tags')
     } else {
-      d.exec('DELETE FROM video_tags WHERE is_manual = 0')
+      d.exec(`DELETE FROM video_tags${where(wipeAll ? '' : 'is_manual = 0')}`)
       d.exec('DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM video_tags)')
     }
     d.exec('COMMIT')
@@ -63,7 +72,8 @@ function main() {
     const tgAfter =
       (d.prepare('SELECT COUNT(*) AS c FROM tags').get() as { c: number } | undefined)?.c ?? 0
 
-    if (wipeAll) {
+    if (onlySession !== null) console.log(`Só a sessão ${onlySession}.`)
+    if (wipeAll && onlySession === null) {
       console.log(`[--all] Tudo apagado: ${vtTotal} ligacoes video_tags, ${tgTotal} nomes em tags.`)
     } else {
       const vtRemoved = vtTotal - vtAfter

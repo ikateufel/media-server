@@ -25,6 +25,8 @@ export interface ShrinkInPlaceQueueItem {
   params: ShrinkInPlaceParams
   /** Se true, substitui o original sem gravar em shrinked_backup. */
   skipBackup?: boolean
+  /** O utilizador confirmou encolher um vídeo que já tem a marca vp_shrink. */
+  allowReshrink?: boolean
   status: ShrinkInPlaceQueueItemStatus
   error?: string
   jobId?: string | null
@@ -168,6 +170,7 @@ function parseItem(raw: unknown): ShrinkInPlaceQueueItem | null {
   if (o.skipBackup === true || o.skipBackup === 1 || o.skipBackup === 'true') {
     item.skipBackup = true
   }
+  if (o.allowReshrink === true) item.allowReshrink = true
   if (typeof o.error === 'string' && o.error.trim()) item.error = o.error.trim()
   if (typeof o.jobId === 'string' && o.jobId.trim()) item.jobId = o.jobId.trim()
   else item.jobId = null
@@ -213,24 +216,15 @@ function recoverOrphanedRunning(): boolean {
   return changed
 }
 
-/** Após HMR o async da bomba morre mas `pumpActive` fica true no globalThis. */
-function recoverStuckPumpFlag(): boolean {
-  const rt = runtime()
-  if (!rt.pumpActive) return false
-  const hasLiveJob = rt.items.some((i) => {
-    if (i.status !== 'running' || !i.jobId) return false
-    const live = getShrinkInPlaceSnapshot(i.jobId)
-    return Boolean(live && live.status === 'running')
-  })
-  if (hasLiveJob) return false
-  rt.pumpActive = false
-  return true
-}
-
+/**
+ * Recuperação pedida de fora da bomba (GET de estado). Com a bomba activa não se mexe em nada:
+ * um item acabado de arrancar está `running` ainda sem jobId, e tratá-lo como órfão ligava uma
+ * segunda bomba em paralelo (dezenas de ffmpeg ao mesmo tempo, o mesmo vídeo repetido).
+ * `pumpActive` é sempre limpo no `finally` da bomba.
+ */
 function recoverQueueRuntime(): boolean {
-  const a = recoverOrphanedRunning()
-  const b = recoverStuckPumpFlag()
-  return a || b
+  if (runtime().pumpActive) return false
+  return recoverOrphanedRunning()
 }
 
 async function ensureLoaded() {
@@ -274,7 +268,7 @@ async function ensureLoaded() {
         items.push(item)
       }
       rt.items = pruneFinished(items)
-      recoverQueueRuntime()
+      recoverOrphanedRunning()
       rt.updatedAt =
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -336,7 +330,8 @@ async function runPump() {
   try {
     while (true) {
       await ensureLoaded()
-      if (recoverQueueRuntime()) {
+      // Aqui a bomba (única) não tem job em curso: qualquer `running` é órfão de verdade.
+      if (recoverOrphanedRunning()) {
         await persist()
         emitQueue()
       }
@@ -363,6 +358,7 @@ async function runPump() {
           projectRoot: process.cwd(),
           params: next.params,
           skipBackup: Boolean(next.skipBackup),
+          allowReshrink: Boolean(next.allowReshrink),
         })
         jobId = snap.id
         next.jobId = jobId
@@ -443,6 +439,7 @@ export async function enqueueShrinkInPlaceQueueItem(input: {
   label?: string
   params?: Partial<ShrinkInPlaceParams> | Record<string, unknown> | null
   skipBackup?: boolean
+  allowReshrink?: boolean
 }): Promise<ShrinkInPlaceQueueState> {
   await ensureLoaded()
   const rt = runtime()
@@ -468,6 +465,7 @@ export async function enqueueShrinkInPlaceQueueItem(input: {
     label: String(input.label ?? mainRel).trim() || mainRel,
     params: normalizeShrinkInPlaceParams(input.params),
     ...(input.skipBackup ? { skipBackup: true } : {}),
+    ...(input.allowReshrink ? { allowReshrink: true } : {}),
     status: 'pending',
     jobId: null,
     createdAt: Date.now(),
@@ -479,6 +477,58 @@ export async function enqueueShrinkInPlaceQueueItem(input: {
   emitQueue()
   kickPump()
   return publicState()
+}
+
+/** Vários vídeos de uma vez (botão do admin): grava a fila uma só vez. Ignora os que já estão na fila. */
+export async function enqueueShrinkInPlaceQueueItems(
+  inputs: {
+    session: number
+    mainRel: string
+    label?: string
+    params?: Partial<ShrinkInPlaceParams> | Record<string, unknown> | null
+  }[],
+): Promise<{ added: number; skippedDuplicates: number; state: ShrinkInPlaceQueueState }> {
+  await ensureLoaded()
+  const rt = runtime()
+  const active = new Set(
+    rt.items
+      .filter((i) => i.status === 'pending' || i.status === 'running')
+      .map((i) => `${i.session}|${i.mainRel}`),
+  )
+  let added = 0
+  let skippedDuplicates = 0
+  const now = Date.now()
+  for (const input of inputs) {
+    const session = Math.floor(input.session)
+    const mainRel = String(input.mainRel ?? '').trim()
+    if (!Number.isFinite(session) || session < 0 || !mainRel) continue
+    const key = `${session}|${mainRel}`
+    if (active.has(key)) {
+      skippedDuplicates++
+      continue
+    }
+    active.add(key)
+    rt.items.push({
+      id: randomUUID(),
+      session,
+      mainRel,
+      trailerRel: mainRel,
+      label: String(input.label ?? mainRel).trim() || mainRel,
+      params: normalizeShrinkInPlaceParams(input.params),
+      status: 'pending',
+      jobId: null,
+      createdAt: now + added,
+      startedAt: null,
+      endedAt: null,
+    })
+    added++
+  }
+  if (added) {
+    await persist({ critical: true })
+    emitQueue()
+    kickPump()
+  }
+  return { added, skippedDuplicates, state: publicState() }
 }
 
 export async function removeShrinkInPlaceQueueItem(id: string): Promise<ShrinkInPlaceQueueState> {

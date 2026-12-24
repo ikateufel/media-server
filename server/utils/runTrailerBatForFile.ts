@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createError } from 'h3'
+import { createJobTempDir, removeJobTempDir } from './jobTempDir'
 import type { TrailerBatParams } from '#shared/trailerParams'
 import { trailerBatParamsToProcessEnv } from '#shared/trailerParams'
 
@@ -36,7 +37,15 @@ export async function runTrailerBatForFile(opts: {
   const videoDir = dirname(videoPath)
   const paramEnv = opts.trailerParams ? trailerBatParamsToProcessEnv(opts.trailerParams) : {}
 
-  return new Promise((resolvePromise, reject) => {
+  // Pasta só deste job: com pasta partilhada, nomes %RANDOM% repetidos misturavam cortes de vídeos diferentes.
+  const tempBase =
+    process.env.TRAILER_TEMP?.trim() ||
+    (process.env.VIDEO_BAT_TEMP?.trim()
+      ? join(process.env.VIDEO_BAT_TEMP.trim(), 'trailer')
+      : join(opts.projectRoot, 'data', 'bat-work', 'trailer'))
+  const jobTemp = await createJobTempDir(tempBase)
+
+  return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolvePromise, reject) => {
     const child = spawn('cmd.exe', ['/d', '/s', '/c', scriptPath], {
       cwd: videoDir,
       env: {
@@ -44,6 +53,7 @@ export async function runTrailerBatForFile(opts: {
         ...paramEnv,
         VIDEO_PLAYER_ROOT: opts.projectRoot,
         VP_TRAILER_INPUT: videoPath,
+        TRAILER_TEMP: jobTemp,
         VP_TRAILER_FORCE: '1',
         SKIP_PAUSE: '1',
         SystemRoot: process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows',
@@ -107,5 +117,5 @@ export async function runTrailerBatForFile(opts: {
       flush(errCarry, 'stderr')
       resolvePromise({ exitCode: code ?? 1, stdout, stderr })
     })
-  })
+  }).finally(() => removeJobTempDir(jobTemp))
 }

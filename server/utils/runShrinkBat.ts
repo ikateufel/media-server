@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createError } from 'h3'
+import { createJobTempDir, removeJobTempDir } from './jobTempDir'
 
 export type ShrinkSpeed = 1 | 1.25 | 1.5 | 2
 
@@ -33,6 +35,8 @@ export async function runShrinkBatForFile(opts: {
   codec: ShrinkCodec
   force: boolean
   prioritizeSize: boolean
+  /** fast | balanced | high — ver `shrink_video.bat :apply_quality_profile`. */
+  quality?: 'fast' | 'balanced' | 'high'
   onSpawn?: (pid: number | null) => void
   onLine?: (stream: 'stdout' | 'stderr', line: string) => void
 }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
@@ -55,18 +59,24 @@ export async function runShrinkBatForFile(opts: {
 
   const videoDir = dirname(videoPath)
 
-  return new Promise((resolvePromise, reject) => {
+  // O bat grava as leituras do ffprobe em %TEMP%\vp-sh_%RANDOM%: pasta própria evita colisão entre jobs.
+  const jobTemp = await createJobTempDir(join(tmpdir(), 'vp-shrink-jobs'))
+
+  return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolvePromise, reject) => {
     const child = spawn('cmd.exe', ['/d', '/s', '/c', scriptPath], {
       cwd: videoDir,
       env: {
         ...process.env,
         VIDEO_PLAYER_ROOT: opts.projectRoot,
         VP_SHRINK_INPUT: videoPath,
+        TEMP: jobTemp,
+        TMP: jobTemp,
         VP_SHRINK_HEIGHT: String(Math.floor(opts.height)),
         VP_SHRINK_SPEED: String(opts.speed),
         VP_SHRINK_CODEC: opts.codec,
         VP_SHRINK_FORCE: opts.force ? '1' : '0',
         VP_SHRINK_PRIORITIZE_SIZE: opts.prioritizeSize ? '1' : '0',
+        VP_SHRINK_QUALITY: opts.quality ?? 'balanced',
         USE_NVENC: '1',
         VP_SHRINK_FROM_SERVER: '1',
         SystemRoot: process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows',
@@ -130,5 +140,5 @@ export async function runShrinkBatForFile(opts: {
       flush(errCarry, 'stderr')
       resolvePromise({ exitCode: code ?? 1, stdout, stderr })
     })
-  })
+  }).finally(() => removeJobTempDir(jobTemp))
 }

@@ -54,6 +54,15 @@
           @click="onTvMinimalSurfaceClick"
           @error="onStageVideoError"
         />
+        <div v-if="playbackProcessBadges.length" class="process-badges-tv">
+          <span
+            v-for="b in playbackProcessBadges"
+            :key="b.key"
+            class="process-badge"
+            :class="`process-badge--${b.key}`"
+            :title="b.title"
+          >{{ b.label }}</span>
+        </div>
         <div v-if="loading" class="tv-minimal-overlay">A carregar lista…</div>
         <div v-else-if="!entries.length && !loading" class="tv-minimal-overlay">
           Nenhum título nesta sessão.
@@ -274,6 +283,13 @@
             {{ playbackFolderCaption }}
           </p>
           <div v-else class="media-card-filename media-card-filename--empty" aria-hidden="true" />
+          <span
+            v-for="b in playbackProcessBadges"
+            :key="b.key"
+            class="process-badge"
+            :class="`process-badge--${b.key}`"
+            :title="b.title"
+          >{{ b.label }}</span>
         </div>
 
         <div
@@ -1366,6 +1382,7 @@
                   :session-index="libSession(item.entry)"
                   :max-slots="catalogThumbMaxSlots"
                   :cover-slot="catalogCoverSlotFor(item.entry)"
+                  :cover-slots="catalogCoverSlotsFor(item.entry)"
                 />
                 <button
                   v-if="
@@ -1417,6 +1434,13 @@
                 </span>
                 <span class="grid-tile-label">{{ item.entry.label }}</span>
                 <span v-if="!item.entry.hasMain" class="badge badge--tile">sem completo</span>
+                <span
+                  v-for="b in processBadgesFor(item.entry.processMeta)"
+                  :key="b.key"
+                  class="process-badge process-badge--tile"
+                  :class="`process-badge--${b.key}`"
+                  :title="b.title"
+                >{{ b.label }}</span>
                 <span
                   v-if="(item.entry.tags?.length ?? 0) > 0"
                   class="grid-tile-tags"
@@ -1601,9 +1625,9 @@
                 :key="slot"
                 type="button"
                 class="catalog-gallery-thumb"
-                :class="{ 'catalog-gallery-thumb--cover': catalogCoverSlotFor(galleryDialogEntry) === slot }"
-                :aria-label="`Abrir frame ${slot + 1}`"
-                @click="galleryFocusSlot = slot"
+                :class="{ 'catalog-gallery-thumb--cover': catalogCoverSlotsFor(galleryDialogEntry).includes(slot) }"
+                :aria-label="`Frame ${slot + 1}: tocar para usar ou tirar da grelha`"
+                @click="toggleCatalogCoverSlot(galleryDialogEntry, slot)"
               >
                 <img
                   class="catalog-gallery-img"
@@ -1612,40 +1636,24 @@
                   alt=""
                   :src="catalogPreviewFrameUrl((galleryDialogEntry.previewRel ?? galleryDialogEntry.trailerRel)!, libSession(galleryDialogEntry), slot)"
                 />
-                <span v-if="catalogCoverSlotFor(galleryDialogEntry) === slot" class="catalog-gallery-badge">Principal</span>
+                <span v-if="catalogCoverSlotsFor(galleryDialogEntry).includes(slot)" class="catalog-gallery-badge">{{ catalogCoverSlotsFor(galleryDialogEntry).indexOf(slot) + 1 }}</span>
               </button>
             </div>
-          </template>
-          <div v-else class="catalog-gallery-focus">
-            <img
-              class="catalog-gallery-focus-img"
-              decoding="async"
-              alt=""
-              :src="catalogPreviewFrameUrl((galleryDialogEntry.previewRel ?? galleryDialogEntry.trailerRel)!, libSession(galleryDialogEntry), galleryFocusSlot)"
-            />
             <div class="catalog-gallery-actions">
-              <button type="button" class="catalog-gallery-action" @click="galleryFocusSlot = null">
-                Voltar às miniaturas
-              </button>
-              <button
-                type="button"
-                class="catalog-gallery-action catalog-gallery-action--primary"
-                :disabled="catalogCoverSlotFor(galleryDialogEntry) === galleryFocusSlot"
-                @click="setCatalogCover(galleryDialogEntry, galleryFocusSlot)"
-              >
-                {{ catalogCoverSlotFor(galleryDialogEntry) === galleryFocusSlot ? 'Já é o padrão' : 'Definir como padrão' }}
-              </button>
+              <span class="catalog-gallery-hint">
+                Toque em até 4 fotos para a grelha ({{ catalogCoverSlotsFor(galleryDialogEntry).length }}/4).
+              </span>
               <button
                 v-if="catalogHasCustomCover(galleryDialogEntry)"
                 type="button"
                 class="catalog-gallery-action"
-                @click="setCatalogCover(galleryDialogEntry, null)"
+                @click="setCatalogCovers(galleryDialogEntry, [])"
               >
                 Repor automático
               </button>
             </div>
             <p v-if="catalogGalleryError" class="catalog-gallery-error" role="alert">{{ catalogGalleryError }}</p>
-          </div>
+          </template>
         </div>
       </div>
     </Teleport>
@@ -1888,6 +1896,19 @@
               aria-label="Listas de tags"
               role="tabpanel"
             >
+              <div v-if="tagBrowseLists.length" class="tag-browse-toolbar">
+                <input
+                  v-model="tagBrowseListFilter"
+                  type="search"
+                  class="tag-browse-filter"
+                  placeholder="Buscar listas e itens…"
+                  aria-label="Buscar listas e itens"
+                  @input="closeTagBrowseMenu"
+                />
+                <span class="tag-browse-count">
+                  {{ tagBrowseFilteredLists.length }}/{{ tagBrowseLists.length }}
+                </span>
+              </div>
               <aside
                 class="tag-browse-lists-pane"
                 :class="{ 'tag-browse-lists-pane--compact': !!tagBrowseSelectedList }"
@@ -1914,9 +1935,12 @@
                 <div v-if="!tagBrowseLists.length" class="tag-browse-empty">
                   Ainda sem listas. Cria uma e adiciona itens de busca.
                 </div>
+                <div v-else-if="!tagBrowseFilteredLists.length" class="tag-browse-empty">
+                  Nenhuma lista ou item com «{{ tagBrowseListFilter.trim() }}».
+                </div>
                 <ul v-else class="tag-browse-lists" role="list">
                   <li
-                    v-for="list in tagBrowseLists"
+                    v-for="list in tagBrowseFilteredLists"
                     :key="list.id"
                     class="tag-browse-list-item"
                     :class="{
@@ -1989,6 +2013,9 @@
                 >
                   Escreve um item acima ou usa + na aba Tags.
                 </p>
+                <p v-else-if="!tagBrowseFilteredItems.length" class="tag-browse-empty">
+                  Nenhum item desta lista com «{{ tagBrowseListFilter.trim() }}».
+                </p>
                 <ul
                   v-else
                   class="tag-browse-item-cards"
@@ -1996,7 +2023,7 @@
                   @scroll.passive="closeTagBrowseMenu"
                 >
                   <li
-                    v-for="t in tagBrowseSelectedList.tags"
+                    v-for="t in tagBrowseFilteredItems"
                     :key="t"
                     class="tag-browse-item-card"
                     :class="{ 'tag-browse-item-card--menu': isTagBrowseMenuOpen('item', t) }"
@@ -2326,6 +2353,7 @@ import {
 } from '#shared/trailerParams'
 import {
   SHRINK_IN_PLACE_PARAMS_DEFAULT,
+  SHRINK_PARAMS_DEFAULTS_VERSION,
   normalizeShrinkInPlaceParams,
   type ShrinkInPlaceParams,
 } from '#shared/shrinkInPlaceParams'
@@ -2563,7 +2591,12 @@ function loadShrinkInPlaceParamsFromStorage(): ShrinkInPlaceParams {
   try {
     const raw = localStorage.getItem(SHRINK_IN_PLACE_STORAGE_KEY)
     if (!raw) return { ...SHRINK_IN_PLACE_PARAMS_DEFAULT }
-    return normalizeShrinkInPlaceParams(JSON.parse(raw) as Record<string, unknown>)
+    const stored = JSON.parse(raw) as Record<string, unknown>
+    // Guardado antes do padrão HEVC: volta ao codec padrão (o resto da escolha mantém-se).
+    if (Number(stored.defaultsVersion ?? 0) < SHRINK_PARAMS_DEFAULTS_VERSION) {
+      stored.codec = SHRINK_IN_PLACE_PARAMS_DEFAULT.codec
+    }
+    return normalizeShrinkInPlaceParams(stored)
   } catch {
     return { ...SHRINK_IN_PLACE_PARAMS_DEFAULT }
   }
@@ -2572,7 +2605,10 @@ function loadShrinkInPlaceParamsFromStorage(): ShrinkInPlaceParams {
 function saveShrinkInPlaceParamsToStorage(p: ShrinkInPlaceParams) {
   if (typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(SHRINK_IN_PLACE_STORAGE_KEY, JSON.stringify(p))
+    localStorage.setItem(
+      SHRINK_IN_PLACE_STORAGE_KEY,
+      JSON.stringify({ ...p, defaultsVersion: SHRINK_PARAMS_DEFAULTS_VERSION }),
+    )
   } catch {
     /* */
   }
@@ -3922,6 +3958,8 @@ const tagBrowseLoading = ref(false)
 const tagBrowseLoaded = ref(false)
 const tagBrowseError = ref('')
 const tagBrowseFilter = ref('')
+/** Busca da aba Listas: nomes das listas e itens guardados nelas. */
+const tagBrowseListFilter = ref('')
 const tagBrowseRows = ref<TagBrowseRow[]>([])
 const tagBrowseLists = ref<TagBrowseList[]>([])
 const tagBrowseSelectedListId = ref<string | null>(null)
@@ -3951,6 +3989,30 @@ const tagBrowseSelectedList = computed(() => {
   const id = tagBrowseSelectedListId.value
   if (!id) return null
   return tagBrowseLists.value.find((l) => l.id === id) ?? null
+})
+
+/** Minúsculas e sem acentos, para a busca nas listas. */
+function foldTagBrowseText(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+}
+
+/** Listas cujo nome ou algum item contém o texto. */
+const tagBrowseFilteredLists = computed(() => {
+  const q = foldTagBrowseText(tagBrowseListFilter.value)
+  if (!q) return tagBrowseLists.value
+  return tagBrowseLists.value.filter(
+    (l) => foldTagBrowseText(l.name).includes(q) || l.tags.some((t) => foldTagBrowseText(t).includes(q)),
+  )
+})
+
+/** Itens da lista aberta que contêm o texto; se só o nome da lista corresponde, mostra todos. */
+const tagBrowseFilteredItems = computed(() => {
+  const list = tagBrowseSelectedList.value
+  if (!list) return []
+  const q = foldTagBrowseText(tagBrowseListFilter.value)
+  if (!q) return list.tags
+  const hits = list.tags.filter((t) => foldTagBrowseText(t).includes(q))
+  return !hits.length && foldTagBrowseText(list.name).includes(q) ? list.tags : hits
 })
 
 function tagInSelectedList(tag: string): boolean {
@@ -4282,6 +4344,7 @@ async function refreshTagBrowseData() {
 async function openTagBrowseDialog() {
   tagBrowseDialogOpen.value = true
   tagBrowseFilter.value = ''
+  tagBrowseListFilter.value = ''
   await refreshTagBrowseData()
   tagBrowsePanel.value = tagBrowseLists.value.length > 0 ? 'lists' : 'tags'
 }
@@ -4379,6 +4442,7 @@ async function createTagBrowseList() {
     })
     tagBrowseLists.value = Array.isArray(res.lists) ? res.lists : []
     tagBrowseNewListName.value = ''
+    tagBrowseListFilter.value = ''
     const created = tagBrowseLists.value.find(
       (l) => l.name.toLowerCase() === name.toLowerCase(),
     )
@@ -4417,6 +4481,7 @@ async function addItemToSelectedList() {
   await toggleTagInSelectedList(raw, true)
   if (!tagBrowseError.value) {
     tagBrowseNewItemName.value = ''
+    tagBrowseListFilter.value = ''
     const next = tagBrowseSelectedList.value
     void loadTagBrowseItemPreviews(next?.tags ?? [], next?.id)
   }
@@ -4803,7 +4868,7 @@ const catalogCoverEdit = ref(false)
 /** Frame ampliado no diálogo de capa; `null` = grelha de miniaturas. */
 const galleryFocusSlot = ref<number | null>(null)
 /** Capas escolhidas: chave `${session}|${rel}` → slot (API `preview-covers`). */
-const previewCovers = ref<Record<string, number>>({})
+const previewCovers = ref<Record<string, number[]>>({})
 const catalogGalleryError = ref('')
 
 const galleryDialogEntry = computed(() => {
@@ -4822,7 +4887,17 @@ function previewCoverKeyFor(entry: TrailerListEntry | null | undefined): string 
 function catalogCoverSlotFor(entry: TrailerListEntry | null | undefined): number {
   const k = previewCoverKeyFor(entry)
   if (!k) return 0
-  return previewCovers.value[k] ?? 0
+  return previewCovers.value[k]?.[0] ?? 0
+}
+
+/** Array vazio estável: evita passar uma prop nova a cada render da grelha. */
+const NO_COVER_SLOTS: number[] = Object.freeze([]) as unknown as number[]
+
+/** Frames escolhidos para a grelha 2×2 (por posição); vazio = automáticos. */
+function catalogCoverSlotsFor(entry: TrailerListEntry | null | undefined): number[] {
+  const k = previewCoverKeyFor(entry)
+  if (!k) return NO_COVER_SLOTS
+  return previewCovers.value[k] ?? NO_COVER_SLOTS
 }
 
 function catalogHasCustomCover(entry: TrailerListEntry | null | undefined): boolean {
@@ -4832,27 +4907,34 @@ function catalogHasCustomCover(entry: TrailerListEntry | null | undefined): bool
 
 async function loadPreviewCovers() {
   try {
-    const res = await $fetch<{ covers: Record<string, number> }>('/api/library/preview-covers')
+    const res = await $fetch<{ covers: Record<string, number[]> }>('/api/library/preview-covers')
     previewCovers.value = res.covers ?? {}
   } catch {
     /* catálogo ainda bloqueado: mantém o padrão até ao próximo carregamento */
   }
 }
 
-async function setCatalogCover(entry: TrailerListEntry | null | undefined, slot: number | null) {
+async function setCatalogCovers(entry: TrailerListEntry | null | undefined, slots: number[]) {
   const rel = entry?.previewRel ?? entry?.trailerRel
   if (!entry || !rel) return
   catalogGalleryError.value = ''
   try {
-    const res = await $fetch<{ ok: boolean; covers: Record<string, number> }>('/api/library/preview-cover', {
+    const res = await $fetch<{ ok: boolean; covers: Record<string, number[]> }>('/api/library/preview-cover', {
       method: 'POST',
-      body: { session: libSession(entry), rel, slot },
+      body: { session: libSession(entry), rel, slots },
     })
     previewCovers.value = res.covers ?? {}
-    galleryFocusSlot.value = null
   } catch {
-    catalogGalleryError.value = 'Não foi possível guardar a capa. Tenta outra vez.'
+    catalogGalleryError.value = 'Não foi possível guardar as fotos. Tenta outra vez.'
   }
+}
+
+/** Liga/desliga um frame na grelha; ao passar de 4 sai o mais antigo. */
+function toggleCatalogCoverSlot(entry: TrailerListEntry | null | undefined, slot: number) {
+  const cur = catalogCoverSlotsFor(entry)
+  let next = cur.includes(slot) ? cur.filter((n) => n !== slot) : [...cur, slot]
+  if (next.length > 4) next = next.slice(next.length - 4)
+  void setCatalogCovers(entry, next)
 }
 
 function openCatalogGalleryDialog(i: number) {
@@ -5195,6 +5277,128 @@ const selectedEntry = computed(() => {
   return null
 })
 
+type PlaybackProcessMeta = {
+  shrunk: boolean
+  shrinkSpeed: number | null
+  edited: boolean
+  editSpeed: number | null
+}
+
+/** Marcas vp_shrink / vp_edit do título em reprodução (API com cache no banco). */
+const playbackProcessMeta = ref<PlaybackProcessMeta | null>(null)
+const processMetaClientCache = new Map<string, PlaybackProcessMeta>()
+
+const playbackProcessKey = computed(() => {
+  const e = selectedEntry.value
+  if (!e?.hasMain || !e.mainRel) return null
+  return `${libSession(e)}|${e.mainRel}`
+})
+
+watch(playbackProcessKey, async (key) => {
+  if (!key) {
+    playbackProcessMeta.value = null
+    return
+  }
+  const hit = processMetaClientCache.get(key)
+  playbackProcessMeta.value = hit ?? null
+  if (hit) return
+  const sep = key.indexOf('|')
+  try {
+    const res = await $fetch<PlaybackProcessMeta & { known: boolean }>('/api/library/process-meta', {
+      query: { session: key.slice(0, sep), mainRel: key.slice(sep + 1) },
+    })
+    const meta: PlaybackProcessMeta = {
+      shrunk: res.shrunk,
+      shrinkSpeed: res.shrinkSpeed,
+      edited: res.edited,
+      editSpeed: res.editSpeed,
+    }
+    if (res.known) {
+      processMetaClientCache.set(key, meta)
+      applyProcessMetaToEntries(Number(key.slice(0, sep)), key.slice(sep + 1), meta)
+    }
+    if (playbackProcessKey.value === key) playbackProcessMeta.value = meta
+  } catch {
+    /* sem ícone se falhar */
+  }
+}, { immediate: true })
+
+/** Depois de um shrink/edição o ficheiro muda: esquece o que estava em cache no browser. */
+function forgetPlaybackProcessMeta(session: number, mainRel: string) {
+  const key = `${session}|${mainRel}`
+  processMetaClientCache.delete(key)
+  // Se é o título em reprodução, volta a pedir (o watch só corre quando a chave muda).
+  if (playbackProcessKey.value === key) {
+    playbackProcessMeta.value = null
+    void $fetch<PlaybackProcessMeta & { known: boolean }>('/api/library/process-meta', {
+      query: { session, mainRel },
+    })
+      .then((res) => {
+        if (res.known) {
+          processMetaClientCache.set(key, res)
+          applyProcessMetaToEntries(session, mainRel, res)
+        }
+        if (playbackProcessKey.value === key) playbackProcessMeta.value = res
+      })
+      .catch(() => {})
+  } else {
+    // Não está em reprodução: atualiza só o card da grid.
+    void $fetch<PlaybackProcessMeta & { known: boolean }>('/api/library/process-meta', {
+      query: { session, mainRel },
+    })
+      .then((res) => {
+        if (res.known) applyProcessMetaToEntries(session, mainRel, res)
+      })
+      .catch(() => {})
+  }
+}
+
+/** Atualiza o ícone nos cards da grid sem recarregar a lista. */
+function applyProcessMetaToEntries(session: number, mainRel: string, m: PlaybackProcessMeta) {
+  const next = m.shrunk || m.edited
+    ? { shrunk: m.shrunk, shrinkSpeed: m.shrinkSpeed, edited: m.edited, editSpeed: m.editSpeed }
+    : undefined
+  for (const e of fullEntries.value) {
+    if (e.mainRel !== mainRel || libSession(e) !== session) continue
+    const cur = e.processMeta
+    if (
+      cur?.shrunk === next?.shrunk &&
+      cur?.shrinkSpeed === next?.shrinkSpeed &&
+      cur?.edited === next?.edited &&
+      cur?.editSpeed === next?.editSpeed
+    ) continue
+    e.processMeta = next
+  }
+}
+
+type ProcessBadge = { key: string; label: string; title: string }
+const NO_PROCESS_BADGES: ProcessBadge[] = Object.freeze([]) as unknown as ProcessBadge[]
+
+function processBadgesFor(m: PlaybackProcessMeta | null | undefined): ProcessBadge[] {
+  if (!m || (!m.shrunk && !m.edited)) return NO_PROCESS_BADGES
+  const out: ProcessBadge[] = []
+  if (m.shrunk) {
+    out.push({
+      key: 'shrink',
+      label: m.shrinkSpeed ? `Shrink ${m.shrinkSpeed}x` : 'Shrink',
+      title: 'Vídeo completo já encolhido (marca vp_shrink no ficheiro)',
+    })
+  }
+  if (m.edited) {
+    out.push({
+      key: 'edit',
+      label: m.editSpeed && m.editSpeed !== 1 ? `Editado ${m.editSpeed}x` : 'Editado',
+      title: 'Vídeo completo editado no editor (marca vp_edit no ficheiro)',
+    })
+  }
+  return out
+}
+
+/** Etiqueta no trailer: resposta da API (mais fresca) ou, até lá, a marca que veio com a lista. */
+const playbackProcessBadges = computed(() =>
+  processBadgesFor(playbackProcessMeta.value ?? selectedEntry.value?.processMeta),
+)
+
 /** Diretório relativo à raiz da sessão (vazio se o completo está na raiz). */
 function parentRelDir(mainRel: string): string {
   const n = mainRel.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -5415,6 +5619,12 @@ function setPreviewForIndex(i: number | null) {
     }
     playerUrl.value = null
     activeIndex.value = null
+  }
+  if (!isTvLayout.value && i !== null && previewUrl.value) {
+    // Mesmo trailer já no palco: libertar o <video> e repor a mesma URL não muda o :key,
+    // por isso o Vue não remonta nada e o vídeo ficava parado sem src.
+    const same = entries.value[i]
+    if (same?.trailerRel && apiVideoUrl(same.trailerRel, libSession(same)) === previewUrl.value) return
   }
   if (isTvLayout.value) {
     releaseVideoElement(tvMinimalVideoRef.value)
@@ -6524,6 +6734,40 @@ function entryLeavesCatalogAfterFavoriteChange(nextFavorite: boolean): boolean {
   return false
 }
 
+type CatalogEntryRef = { rel: string; ls: number } | null
+
+function catalogEntryRefAt(idx: number | null): CatalogEntryRef {
+  if (idx === null) return null
+  const e = entries.value[idx]
+  return e?.trailerRel ? { rel: e.trailerRel, ls: libSession(e) } : null
+}
+
+/** Títulos (não índices) em foco / em reprodução / com preview inline na grelha. */
+function captureCatalogIndexRefs() {
+  return {
+    focus: catalogEntryRefAt(focusedIndex.value),
+    active: playerUrl.value ? catalogEntryRefAt(activeIndex.value) : null,
+    inline: catalogEntryRefAt(gridInlinePreviewIndex.value),
+  }
+}
+
+/** Reaponta os índices para os mesmos títulos depois de a lista mudar (ordem / filtro). */
+function restoreCatalogIndexRefs(r: ReturnType<typeof captureCatalogIndexRefs>) {
+  const map = (t: CatalogEntryRef) => (t ? findEntryIndexInEntries(t.rel, t.ls) : -1)
+  if (r.focus) {
+    const n = map(r.focus)
+    focusedIndex.value = n >= 0 ? n : null
+  }
+  if (r.active) {
+    const n = map(r.active)
+    activeIndex.value = n >= 0 ? n : null
+  }
+  if (r.inline) {
+    const n = map(r.inline)
+    gridInlinePreviewIndex.value = n >= 0 ? n : null
+  }
+}
+
 /** Chaves (sessão|trailerRel) com pedido de favorito em andamento: cliques repetidos são ignorados. */
 const favoriteInFlight = new Set<string>()
 
@@ -6557,11 +6801,14 @@ async function toggleFavoriteAtIndexInner(i: number | null, opts?: { grid?: bool
     playbackBefore !== null &&
     trailerRelMatchesFocus(playbackBefore.trailerRel, trailerRel) &&
     libSession(playbackBefore) === ls
+  const indexRefs = captureCatalogIndexRefs()
 
   if (idx >= 0) {
     fullEntries.value[idx].isFavorite = next
     fullEntries.value[idx].favoritedAtMs = next ? Date.now() : undefined
   }
+  // A ordenação por favorito pode mudar posições: mantém foco / preview inline no mesmo título.
+  restoreCatalogIndexRefs(indexRefs)
 
   if (keepsPlayback && entryLeavesCatalogAfterFavoriteChange(next)) {
     if (playerUrl.value) activeIndex.value = null
@@ -6582,6 +6829,9 @@ async function toggleFavoriteAtIndexInner(i: number | null, opts?: { grid?: bool
     if (keepsPlayback && entryLeavesCatalogAfterFavoriteChange(res.isFavorite ?? next)) {
       if (playerUrl.value) activeIndex.value = null
       focusedIndex.value = null
+    } else if (findEntryIndexInEntries(trailerRel, ls) >= 0) {
+      // Continua na grelha: não mexe no que está a tocar (palco nem preview inline).
+      restoreCatalogIndexRefs(indexRefs)
     } else {
       await refocusAfterTagFilterChange(prevFocusedRel, wasFullRel)
     }
@@ -6899,8 +7149,17 @@ function closeTrailerReprocessDialog() {
   resumeStageAfterJobDialog()
 }
 
+/** Itens da fila de shrink já concluídos e tratados (etiqueta relida uma só vez). */
+const shrinkDoneSeenIds = new Set<string>()
+
 function applyShrinkQueueState(state: ShrinkQueueServerState) {
   shrinkQueue.value = Array.isArray(state.items) ? state.items.map((i) => ({ ...i })) : []
+  // Shrink concluído: o ficheiro mudou, por isso a etiqueta «Shrink» tem de ser relida.
+  for (const i of shrinkQueue.value) {
+    if (i.status !== 'done' || shrinkDoneSeenIds.has(i.id)) continue
+    shrinkDoneSeenIds.add(i.id)
+    forgetPlaybackProcessMeta(i.session, i.mainRel)
+  }
   shrinkInPlaceBusy.value = Boolean(state.busy)
   const running = shrinkQueue.value.find((i) => i.status === 'running')
   if (running) {
@@ -7067,6 +7326,7 @@ async function enqueueCurrentShrinkInPlace(formParams?: ShrinkInPlaceParams) {
     return
   }
   await refreshShrinkAlreadyDoneHint()
+  const reshrinkConfirmed = shrinkAlreadyDone.value
   if (shrinkAlreadyDone.value) {
     const when = shrinkAlreadyDoneAt.value
       ? new Date(shrinkAlreadyDoneAt.value).toLocaleString()
@@ -7088,18 +7348,17 @@ async function enqueueCurrentShrinkInPlace(formParams?: ShrinkInPlaceParams) {
   saveShrinkInPlaceParamsToStorage(params)
   try {
     if (playerUrl.value) await closeFullVideo()
-    const state = await $fetch<ShrinkQueueServerState>('/api/admin/shrink-in-place-queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: {
-        action: 'enqueue',
+    const state = await postShrinkInPlaceEnqueue<ShrinkQueueServerState>(
+      {
         session: libSession(entry),
         mainRel: entry.mainRel,
         trailerRel: entry.trailerRel,
         label: entry.mainFilename || entry.mainRel,
         params,
       },
-    })
+      { alreadyConfirmed: reshrinkConfirmed },
+    )
+    if (!state) return
     applyShrinkQueueState(state)
     const pending = state.items.filter((i) => i.status === 'pending' || i.status === 'running').length
     showToast(`Na fila (${pending} activo(s)).`, 'success')
@@ -11315,6 +11574,52 @@ onUnmounted(() => {
   -webkit-box-orient: vertical;
 }
 
+.process-badge {
+  flex: none;
+  align-self: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  padding: 0.25rem 0.45rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.process-badge--shrink {
+  color: #9be7b0;
+  background: rgba(46, 160, 67, 0.16);
+  border-color: rgba(46, 160, 67, 0.5);
+}
+
+.process-badge--edit {
+  color: #f5c97a;
+  background: rgba(210, 153, 34, 0.16);
+  border-color: rgba(210, 153, 34, 0.5);
+}
+
+.process-badge--tile {
+  align-self: flex-start;
+  font-size: 0.62rem;
+  padding: 0.16rem 0.35rem;
+  border-radius: 5px;
+}
+
+.process-badges-tv {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.process-badges-tv .process-badge {
+  background: rgba(8, 9, 12, 0.78);
+}
+
 .media-card-filename--empty {
   min-height: 1.25rem;
 }
@@ -12157,6 +12462,12 @@ onUnmounted(() => {
 .catalog-gallery-action:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.catalog-gallery-hint {
+  align-self: center;
+  color: #c9ced6;
+  font-size: 0.85rem;
 }
 
 .catalog-gallery-error {

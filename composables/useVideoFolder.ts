@@ -117,6 +117,18 @@ export interface TrailerListEntry {
   watchedSeconds?: number | null
   /** Índice real em `VIDEO_ROOT` quando o item aparece só em vistas agregadas (Favoritos). */
   librarySession?: number
+  /**
+   * Marcas vp_shrink / vp_edit do vídeo completo (cache `video_process_meta`).
+   * Só vem quando o vídeo foi encolhido ou editado.
+   */
+  processMeta?: CatalogProcessMeta
+}
+
+export interface CatalogProcessMeta {
+  shrunk: boolean
+  shrinkSpeed: number | null
+  edited: boolean
+  editSpeed: number | null
 }
 
 /** Limiar em segundos para considerar que o vídeo foi "visto parcialmente". */

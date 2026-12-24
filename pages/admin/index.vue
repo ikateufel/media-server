@@ -33,6 +33,68 @@
       </div>
     </section>
 
+    <section class="admin-card">
+      <h2 class="admin-h2">Shrink em lote</h2>
+      <p class="admin-muted admin-muted--tight">
+        Encolhe para <strong>1.5× · 1080p</strong> (HEVC por predefinição) todos os vídeos completos das bibliotecas (menos o Lixo) acima do
+        limite que ainda não têm a marca de shrink. Vão para a fila de shrink do reprodutor, maiores primeiro, e
+        substituem o original (fica só o backup do último em <code class="admin-code">data\shrink-last-backup</code>).
+      </p>
+      <div class="admin-row bulk-shrink-row">
+        <label class="bulk-shrink-field">
+          <span>Acima de (MB)</span>
+          <input v-model.number="bulkShrinkMinMb" type="number" min="0" step="50" class="admin-input bulk-shrink-num" />
+        </label>
+        <label class="bulk-shrink-field">
+          <span>Qualidade</span>
+          <select v-model="bulkShrinkQuality" class="admin-input">
+            <option v-for="o in SHRINK_QUALITY_OPTIONS" :key="o.value" :value="o.value" :title="o.hint">
+              {{ o.label }}
+            </option>
+          </select>
+        </label>
+        <label class="bulk-shrink-field">
+          <span>Codec</span>
+          <select v-model="bulkShrinkCodec" class="admin-input">
+            <option value="hevc_nvenc">HEVC (~35% menor)</option>
+            <option value="h264_nvenc">H.264 (toca em tudo)</option>
+          </select>
+        </label>
+        <button type="button" class="admin-btn admin-btn--ghost" :disabled="bulkShrinkBusy" @click="runBulkShrink(true)">
+          Contar vídeos
+        </button>
+        <button type="button" class="admin-btn" :disabled="bulkShrinkBusy" @click="runBulkShrink(false)">
+          Enfileirar shrink
+        </button>
+      </div>
+      <p v-if="bulkShrinkBusy" class="admin-muted">A procurar vídeos (pode levar alguns segundos)…</p>
+      <p v-if="bulkShrinkErr" class="admin-err">{{ bulkShrinkErr }}</p>
+      <div v-if="bulkShrinkResult" class="bulk-shrink-result">
+        <p :class="bulkShrinkResult.dryRun ? 'admin-meta' : 'admin-ok'">
+          <template v-if="bulkShrinkResult.dryRun">
+            {{ bulkShrinkResult.count }} vídeo(s) acima de {{ bulkShrinkResult.minSizeMb }} MB por encolher ·
+            {{ formatBulkGb(bulkShrinkResult.totalBytes) }}
+          </template>
+          <template v-else>
+            {{ bulkShrinkResult.added }} vídeo(s) adicionados à fila de shrink ·
+            {{ formatBulkGb(bulkShrinkResult.totalBytes) }}
+          </template>
+        </p>
+        <p class="admin-muted">
+          Ignorados: {{ bulkShrinkResult.skipped.alreadyShrunk }} já encolhidos ·
+          {{ bulkShrinkResult.skipped.alreadyQueued }} já na fila ·
+          {{ bulkShrinkResult.skipped.belowLimit }} abaixo do limite ·
+          {{ bulkShrinkResult.skipped.missing }} ficheiros inexistentes<template v-if="bulkShrinkResult.skipped.probeFailed">
+            · {{ bulkShrinkResult.skipped.probeFailed }} ilegíveis</template>
+        </p>
+        <ul class="bulk-shrink-libs">
+          <li v-for="(v, lib) in bulkShrinkResult.byLibrary" :key="lib">
+            <strong>{{ lib }}</strong>: {{ v.count }} · {{ formatBulkGb(v.bytes) }}
+          </li>
+        </ul>
+      </div>
+    </section>
+
     <p v-if="!isWinServer" class="admin-warn" role="status">
       O processo Node está em <strong>{{ serverPlatform }}</strong>: a sincronização por .bat só funciona se o
       servidor for Windows.
@@ -175,7 +237,7 @@
                     type="button"
                     class="admin-btn admin-btn--sm"
                     :disabled="jobActive || processNewBusy || autoTagsBusy || !isWinServer"
-                    title="Lista vídeos sem trailer (exclui já shrinkados): trailer → auto-tags new → shrink ≥600MB sem backup"
+                    title="Vídeos novos ou que ficaram por acabar: trailer padrão → auto-tags new → shrink ≥600MB sem backup"
                     @click="startProcessNewVideos(i)"
                   >
                     Novos
@@ -574,6 +636,7 @@
               {{ c.label }}
               <span class="admin-meta">
                 · {{ formatMb(c.size) }}
+                <template v-if="c.willTrailer"> · trailer</template>
                 <template v-if="c.willShrink"> · shrink</template>
               </span>
             </li>
@@ -782,6 +845,58 @@
 </template>
 
 <script setup lang="ts">
+import { SHRINK_QUALITY_OPTIONS, type ShrinkQuality } from '#shared/shrinkInPlaceParams'
+
+interface BulkShrinkResult {
+  dryRun: boolean
+  minSizeMb: number
+  count: number
+  added: number
+  totalBytes: number
+  byLibrary: Record<string, { count: number; bytes: number }>
+  skipped: { alreadyShrunk: number; alreadyQueued: number; belowLimit: number; missing: number; probeFailed: number }
+}
+
+const bulkShrinkMinMb = ref(600)
+const bulkShrinkQuality = ref<ShrinkQuality>('balanced')
+const bulkShrinkCodec = ref<'hevc_nvenc' | 'h264_nvenc'>('hevc_nvenc')
+const bulkShrinkBusy = ref(false)
+const bulkShrinkErr = ref('')
+const bulkShrinkResult = ref<BulkShrinkResult | null>(null)
+
+function formatBulkGb(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+async function runBulkShrink(dryRun: boolean) {
+  bulkShrinkErr.value = ''
+  if (!dryRun) {
+    const ok = window.confirm(
+      `Encolher para 1.5× 1080p (${bulkShrinkCodec.value === 'hevc_nvenc' ? 'HEVC' : 'H.264'}) todos os vídeos acima de ${bulkShrinkMinMb.value} MB que ainda não foram encolhidos?\n\n` +
+        'Cada vídeo substitui o original (só fica o backup do último). Os vídeos entram na fila de shrink.',
+    )
+    if (!ok) return
+  }
+  bulkShrinkBusy.value = true
+  try {
+    const h = await adminHeaders()
+    bulkShrinkResult.value = await $fetch<BulkShrinkResult>('/api/admin/shrink-bulk', {
+      method: 'POST',
+      headers: { ...h, 'Content-Type': 'application/json' },
+      body: {
+        dryRun,
+        minSizeMb: bulkShrinkMinMb.value,
+        params: { height: 1080, speed: 1.5, codec: bulkShrinkCodec.value, quality: bulkShrinkQuality.value },
+      },
+    })
+  } catch (e: unknown) {
+    const ex = e as { data?: { statusMessage?: string; message?: string }; message?: string }
+    bulkShrinkErr.value = ex?.data?.statusMessage || ex?.data?.message || ex?.message || 'Falha no shrink em lote.'
+  } finally {
+    bulkShrinkBusy.value = false
+  }
+}
+
 interface MenuRow {
   path: string
   title: string
@@ -873,7 +988,7 @@ const inboxWorker = ref<InboxWorkerFormSettings>({
   shrinkParams: {
     height: 1080,
     speed: 1.5,
-    codec: 'h264_nvenc',
+    codec: 'hevc_nvenc',
     prioritizeSize: false,
   },
   trailerParams: {
@@ -906,7 +1021,7 @@ interface ProcessNewVideosStatusApi {
   startedAt: number | null
   endedAt: number | null
   lastError: string | null
-  candidates: { mainRel: string; label: string; size: number; willShrink: boolean }[]
+  candidates: { mainRel: string; label: string; size: number; willTrailer: boolean; willShrink: boolean }[]
   skipped: { mainRel: string; label: string; reason: string }[]
   summary: {
     scanned: number
@@ -938,7 +1053,7 @@ const processNewStatusLine = computed(() => {
         : ''
   const phaseLabel: Record<ProcessNewVideosStatusApi['phase'], string> = {
     idle: 'Idle',
-    scanning: 'A listar vídeos sem trailer…',
+    scanning: 'A listar vídeos novos…',
     trailers: 'A gerar trailers…',
     'auto-tags': 'A correr auto-tags new…',
     shrink: 'A shrinkar (≥600 MB, sem backup)…',
@@ -1053,7 +1168,7 @@ function applyInboxWorkerStatus(data: InboxWorkerStatusApi) {
     shrinkParams: {
       height: Number(s.shrinkParams?.height) || 1080,
       speed: Number(s.shrinkParams?.speed) || 1.5,
-      codec: String(s.shrinkParams?.codec || 'h264_nvenc'),
+      codec: String(s.shrinkParams?.codec || 'hevc_nvenc'),
       prioritizeSize: Boolean(s.shrinkParams?.prioritizeSize),
     },
     trailerParams: {
@@ -2034,6 +2149,30 @@ async function checkFolderStatsAll(mode: 'counts' | 'pairing') {
   display: flex;
   gap: 0.75rem;
   flex-wrap: wrap;
+}
+
+.bulk-shrink-row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.bulk-shrink-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.bulk-shrink-num {
+  width: 7rem;
+}
+
+.bulk-shrink-libs {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.85rem;
+  columns: 2;
 }
 
 .admin-tools-links {

@@ -104,6 +104,8 @@ Também podes correr cada passo à mão:
     }
     const ms = a.match(/^--session=(\d+)$/)
     if (ms) {
+      // A limpeza também tem de ficar só nesta sessão (antes apagava as tags auto de TODAS).
+      clearExtra.push(a)
       exportExtra.push(a)
       pythonExtra.push(a)
       importExtra.push(a)

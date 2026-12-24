@@ -682,18 +682,17 @@ async function confirmShrinkFromDialog() {
   shrinkBusy.value = key
   err.value = ''
   try {
-    const state = await $fetch<{ items?: { status?: string }[] }>('/api/admin/shrink-in-place-queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: {
-        action: 'enqueue',
+    const state = await postShrinkInPlaceEnqueue<{ items?: { status?: string }[] }>(
+      {
         session: ref.session,
         mainRel: info.mainRel,
         trailerRel: ref.trailerRel,
         label: v.displayName || info.mainRel,
         params,
       },
-    })
+      { alreadyConfirmed: Boolean(info.alreadyShrunk) },
+    )
+    if (!state) return
     const pending = (state.items ?? []).filter(
       (i) => i.status === 'pending' || i.status === 'running',
     ).length
@@ -1804,18 +1803,17 @@ async function enqueueShrink(v: DupVideo) {
   shrinkBusy.value = key
   err.value = ''
   try {
-    const state = await $fetch<{ items?: { status?: string }[] }>('/api/admin/shrink-in-place-queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: {
-        action: 'enqueue',
+    const state = await postShrinkInPlaceEnqueue<{ items?: { status?: string }[] }>(
+      {
         session: ref.session,
         mainRel: info.mainRel,
         trailerRel: ref.trailerRel,
         label: v.displayName || info.mainRel,
         params,
       },
-    })
+      { alreadyConfirmed: Boolean(info.alreadyShrunk) },
+    )
+    if (!state) return
     const pending = (state.items ?? []).filter(
       (i) => i.status === 'pending' || i.status === 'running',
     ).length

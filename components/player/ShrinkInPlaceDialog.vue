@@ -51,6 +51,14 @@
                 </option>
               </select>
             </label>
+            <label class="trailer-reprocess-field trailer-reprocess-field--full">
+              <span class="trailer-reprocess-label">Qualidade da imagem</span>
+              <select v-model="form.quality" class="admin-input">
+                <option v-for="q in SHRINK_QUALITY_OPTIONS" :key="q.value" :value="q.value" :title="q.hint">
+                  {{ q.label }}
+                </option>
+              </select>
+            </label>
             <label class="trailer-reprocess-field trailer-reprocess-field--full trailer-reprocess-check">
               <input v-model="form.prioritizeSize" type="checkbox" />
               <span>Priorizar tamanho (2ª passagem qualidade se a saída ficar grande)</span>
@@ -129,6 +137,7 @@ import {
   SHRINK_IN_PLACE_HEIGHT_OPTIONS,
   SHRINK_IN_PLACE_PARAMS_DEFAULT,
   SHRINK_IN_PLACE_SPEED_OPTIONS,
+  SHRINK_QUALITY_OPTIONS,
   type ShrinkInPlaceParams,
 } from '#shared/shrinkInPlaceParams'
 

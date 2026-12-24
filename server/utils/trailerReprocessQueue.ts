@@ -207,24 +207,15 @@ function recoverOrphanedRunning(): boolean {
   return changed
 }
 
-/** Após HMR o async da bomba morre mas `pumpActive` fica true no globalThis. */
-function recoverStuckPumpFlag(): boolean {
-  const rt = runtime()
-  if (!rt.pumpActive) return false
-  const hasLiveJob = rt.items.some((i) => {
-    if (i.status !== 'running' || !i.jobId) return false
-    const live = getTrailerReprocessSnapshot(i.jobId)
-    return Boolean(live && live.status === 'running')
-  })
-  if (hasLiveJob) return false
-  rt.pumpActive = false
-  return true
-}
-
+/**
+ * Recuperação pedida de fora da bomba (GET de estado). Com a bomba activa não se mexe em nada:
+ * um item acabado de arrancar está `running` ainda sem jobId, e tratá-lo como órfão ligava uma
+ * segunda bomba em paralelo (dezenas de ffmpeg ao mesmo tempo, o mesmo vídeo repetido).
+ * `pumpActive` é sempre limpo no `finally` da bomba.
+ */
 function recoverQueueRuntime(): boolean {
-  const a = recoverOrphanedRunning()
-  const b = recoverStuckPumpFlag()
-  return a || b
+  if (runtime().pumpActive) return false
+  return recoverOrphanedRunning()
 }
 
 async function ensureLoaded() {
@@ -268,7 +259,7 @@ async function ensureLoaded() {
         items.push(item)
       }
       rt.items = pruneFinished(items)
-      recoverQueueRuntime()
+      recoverOrphanedRunning()
       rt.updatedAt =
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -330,7 +321,8 @@ async function runPump() {
   try {
     while (true) {
       await ensureLoaded()
-      if (recoverQueueRuntime()) {
+      // Aqui a bomba (única) não tem job em curso: qualquer `running` é órfão de verdade.
+      if (recoverOrphanedRunning()) {
         await persist()
         emitQueue()
       }

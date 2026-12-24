@@ -6,6 +6,7 @@ import {
   getShrinkInPlaceQueueState,
   removeShrinkInPlaceQueueItem,
 } from '../../utils/shrinkInPlaceQueue'
+import { assertNotAlreadyShrunk } from '../../utils/shrinkInPlaceJobs'
 
 /** Estado da fila de shrink in-place (persistida em data/shrink-in-place-queue.json). */
 export default defineEventHandler(async (event) => {
@@ -31,6 +32,7 @@ export default defineEventHandler(async (event) => {
       trailerRel?: unknown
       label?: unknown
       params?: unknown
+      allowReshrink?: unknown
     } | null
 
     const action = String(body?.action ?? 'enqueue').trim().toLowerCase()
@@ -60,8 +62,13 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 400, statusMessage: 'Campo "mainRel" obrigatório.' })
     }
 
+    const allowReshrink = body?.allowReshrink === true
+    // Pedido manual: não encolher outra vez em silêncio um vídeo com a marca vp_shrink.
+    await assertNotAlreadyShrunk(useRuntimeConfig(event), Math.floor(session), mainRel, allowReshrink)
+
     try {
       return await enqueueShrinkInPlaceQueueItem({
+        allowReshrink,
         session: Math.floor(session),
         mainRel,
         trailerRel: typeof body?.trailerRel === 'string' ? body.trailerRel : undefined,

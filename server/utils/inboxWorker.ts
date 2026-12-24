@@ -17,7 +17,11 @@ import {
   saveInboxWorkerState,
 } from './inboxWorkerStore'
 import { enqueueShrinkInPlaceQueueItem } from './shrinkInPlaceQueue'
-import { enqueueTrailerReprocessQueueItem } from './trailerReprocessQueue'
+import {
+  enqueueTrailerReprocessQueueItem,
+  getTrailerReprocessQueueState,
+} from './trailerReprocessQueue'
+import { probeVideoShrinkMeta } from './videoShrinkMeta'
 import { getVideoMenuRowsForCli, type VideoMenuItem } from './videoMenu'
 
 const SKIP_DIR_NAMES = new Set([
@@ -211,22 +215,40 @@ export async function runInboxWorkerTick(opts?: {
     const now = Date.now()
     let hadBrandNew = false
 
+    /** Trailers ainda na fila (pending/running) desta sessão: o shrink desses vídeos espera. */
+    const trailerBusy = new Set<string>()
+    const refreshTrailerBusy = async () => {
+      trailerBusy.clear()
+      const q = await getTrailerReprocessQueueState()
+      for (const i of q.items) {
+        if (i.session === session && (i.status === 'pending' || i.status === 'running')) {
+          trailerBusy.add(i.mainRel)
+        }
+      }
+    }
+    await refreshTrailerBusy()
+
     for (const file of found) {
       const prev = state.files[file.mainRel]
       const same =
         prev &&
         prev.size === file.size &&
         Math.abs(prev.mtimeMs - file.mtimeMs) < 1
-      if (same) continue
+      // Ficheiro sem mudanças só volta a ser visto se ainda falta o shrink (que espera pelo trailer).
+      const shrinkPending =
+        settings.runShrink && file.size >= settings.shrinkMinBytes && !prev?.shrinkEnqueued
+      if (same && !shrinkPending) continue
 
-      const isBrandNew = !prev
-      if (isBrandNew) hadBrandNew = true
-      summary.newFiles++
+      if (!same) {
+        if (!prev) hadBrandNew = true
+        summary.newFiles++
+      }
 
       let trailerEnqueued = Boolean(prev?.trailerEnqueued)
       let shrinkEnqueued = Boolean(prev?.shrinkEnqueued)
+      const hasTrailer = trailerExistsForVideo(rootAbs, file.abs, file.mainRel)
 
-      if (settings.runTrailer && !trailerExistsForVideo(rootAbs, file.abs, file.mainRel)) {
+      if (!same && settings.runTrailer && !hasTrailer) {
         try {
           await enqueueTrailerReprocessQueueItem({
             session,
@@ -236,22 +258,31 @@ export async function runInboxWorkerTick(opts?: {
             params: settings.trailerParams,
           })
           trailerEnqueued = true
+          trailerBusy.add(file.mainRel)
           summary.trailersEnqueued++
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e)
           if (/já está na fila/i.test(msg)) {
             trailerEnqueued = true
+            trailerBusy.add(file.mainRel)
           } else {
             lastError = `Trailer ${file.mainRel}: ${msg}`
           }
         }
       }
 
-      if (
-        settings.runShrink &&
-        file.size >= settings.shrinkMinBytes &&
-        !shrinkEnqueued
-      ) {
+      // Trailer primeiro: enquanto o trailer deste vídeo estiver na fila, o shrink fica para o próximo ciclo
+      // (shrink e trailer em paralelo davam trailers feitos do vídeo já acelerado e disputavam o NVENC).
+      const waitTrailer = settings.runTrailer && !hasTrailer && trailerBusy.has(file.mainRel)
+      let alreadyShrunk = false
+      if (shrinkPending && !waitTrailer) {
+        const meta = await probeVideoShrinkMeta(file.abs)
+        // ffprobe falhou → não arriscar re-shrinkar; marca vp_shrink → já está encolhido.
+        alreadyShrunk = meta === null || meta.shrunk
+        if (alreadyShrunk) shrinkEnqueued = true
+      }
+
+      if (shrinkPending && !waitTrailer && !alreadyShrunk) {
         try {
           await enqueueShrinkInPlaceQueueItem({
             session,

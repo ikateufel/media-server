@@ -229,11 +229,17 @@
         <label class="shrink-field shrink-field--codec">
           <span class="shrink-label">Codec de vídeo</span>
           <select v-model="codec" class="admin-input">
-            <option value="h264_nvenc">H.264 NVENC (GPU, predefinido)</option>
-            <option value="hevc_nvenc">HEVC NVENC (GPU, ficheiros menores)</option>
+            <option value="hevc_nvenc">HEVC NVENC (GPU, predefinido — ~35% menor)</option>
+            <option value="h264_nvenc">H.264 NVENC (GPU, toca em tudo)</option>
             <option value="auto">Automático (GPU — mesma família do original)</option>
             <option value="libx264">H.264 libx264 (CPU, lento)</option>
             <option value="libx265">HEVC libx265 (CPU, muito lento)</option>
+          </select>
+        </label>
+        <label class="shrink-field shrink-field--codec">
+          <span class="shrink-label">Qualidade da imagem</span>
+          <select v-model="quality" class="admin-input" :title="qualityHint">
+            <option v-for="o in SHRINK_QUALITY_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
         </label>
         <label class="admin-check-label shrink-prioritize">
@@ -246,6 +252,7 @@
         </label>
       </div>
       <p class="admin-muted shrink-codec-hint">
+        <strong>Qualidade</strong>: {{ qualityHint }}. Redimensiona sempre com lanczos (mais nítido que o antigo bilinear).
         <strong>Ignorar &lt; (MB)</strong>: ficheiros menores que este valor são ignorados na validação e no
         processamento. Use <strong>0</strong> para incluir todos. Ao escolher pasta/ficheiros, os pequenos nem
         entram na fila (quando o browser envia o tamanho).
@@ -350,6 +357,9 @@ import {
 import {
   SHRINK_IN_PLACE_HEIGHT_LABELS,
   SHRINK_IN_PLACE_HEIGHT_OPTIONS,
+  SHRINK_QUALITY_OPTIONS,
+  normalizeShrinkQuality,
+  type ShrinkQuality,
 } from '#shared/shrinkInPlaceParams'
 
 interface MenuRow {
@@ -444,8 +454,20 @@ const queue = ref<QueueItem[]>([])
 const dropActive = ref(false)
 const height = ref(1080)
 const speed = ref<1 | 1.25 | 1.5 | 2>(1.5)
-const codec = ref<ShrinkCodec>('h264_nvenc')
+const codec = ref<ShrinkCodec>('hevc_nvenc')
 const prioritizeSize = ref(false)
+const SHRINK_QUALITY_STORAGE_KEY = 'vp-shrink-quality'
+const quality = ref<ShrinkQuality>('balanced')
+const qualityHint = computed(
+  () => SHRINK_QUALITY_OPTIONS.find((o) => o.value === quality.value)?.hint ?? '',
+)
+watch(quality, (q) => {
+  try {
+    localStorage.setItem(SHRINK_QUALITY_STORAGE_KEY, q)
+  } catch {
+    /* */
+  }
+})
 const force = ref(false)
 const minSizeMb = ref(0)
 
@@ -1290,6 +1312,7 @@ async function startShrinkJob() {
         codec: codec.value,
         force: force.value,
         prioritizeSize: prioritizeSize.value,
+        quality: quality.value,
         minSizeMb: minSizeMb.value,
       },
     })
@@ -1344,6 +1367,12 @@ function lineCssClass(line: JobLine): string {
 }
 
 onMounted(() => {
+  try {
+    const q = localStorage.getItem(SHRINK_QUALITY_STORAGE_KEY)
+    if (q) quality.value = normalizeShrinkQuality(q)
+  } catch {
+    /* */
+  }
   if (!import.meta.client) return
   token.value = sessionStorage.getItem('video_admin_token') ?? ''
   if (token.value.trim()) {

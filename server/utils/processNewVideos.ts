@@ -13,7 +13,7 @@ import {
   type ProcessNewVideosSummary,
 } from '#shared/processNewVideos'
 import { runAutoTagsPipeline } from './autoTagsPipeline'
-import { findSuccessfulShrinkHistory } from './processJobHistory'
+import { loadNewVideosPending, pendingKey, updateNewVideosPending, type NewVideoPending } from './newVideosPending'
 import {
   enqueueShrinkInPlaceQueueItem,
   getShrinkInPlaceQueueState,
@@ -23,6 +23,7 @@ import {
   getTrailerReprocessQueueState,
 } from './trailerReprocessQueue'
 import { getVideoMenuRowsForCli } from './videoMenu'
+import { probeVideoShrinkMeta } from './videoShrinkMeta'
 
 const SKIP_DIR_NAMES = new Set([
   'trailers',
@@ -34,6 +35,9 @@ const SKIP_DIR_NAMES = new Set([
   '$recycle.bin',
   'system volume information',
 ])
+
+/** Um lote grande de vídeos longos leva muitas horas. */
+const QUEUE_WAIT_TIMEOUT_MS = 72 * 60 * 60_000
 
 type RuntimeState = {
   busy: boolean
@@ -150,29 +154,50 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-async function waitForQueueItemsIdle(
-  kind: 'trailer' | 'shrink',
-  opts: { itemIds: Set<string>; session: number; mainRels: Set<string> },
-  timeoutMs = 6 * 60 * 60_000,
-): Promise<void> {
-  if (!opts.itemIds.size && !opts.mainRels.size) return
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    const state =
-      kind === 'trailer' ? await getTrailerReprocessQueueState() : await getShrinkInPlaceQueueState()
-    const stillActive = state.items.some((i) => {
-      if (i.status !== 'pending' && i.status !== 'running') return false
-      if (opts.itemIds.has(i.id)) return true
-      return i.session === opts.session && opts.mainRels.has(i.mainRel)
-    })
-    if (!stillActive) return
-    await sleep(1500)
+type QueueState = {
+  items: { id: string; session: number; mainRel: string; status: string; error?: string }[]
+}
+
+/** Enfileira e devolve o id do item; se o vídeo já estava na fila, devolve o id desse. */
+async function enqueueOrFindId(
+  session: number,
+  mainRel: string,
+  enqueue: () => Promise<QueueState>,
+  getState: () => Promise<QueueState>,
+): Promise<string> {
+  let state: QueueState
+  try {
+    state = await enqueue()
+  } catch (e: unknown) {
+    if (!/já está na fila/i.test(e instanceof Error ? e.message : String(e))) throw e
+    state = await getState()
   }
-  throw new Error(
-    kind === 'trailer'
-      ? 'Timeout à espera da fila de trailers.'
-      : 'Timeout à espera da fila de shrink.',
-  )
+  const item = state.items.filter((i) => i.session === session && i.mainRel === mainRel).at(-1)
+  if (!item) throw new Error(`${mainRel} não ficou na fila.`)
+  return item.id
+}
+
+/** Espera pelos itens e entrega o resultado de cada um assim que acaba (null = saiu da fila sem resultado). */
+async function waitForQueueItems<T>(
+  getState: () => Promise<QueueState>,
+  waiting: Map<string, T>,
+  onResult: (target: T, result: { ok: boolean; error: string }) => Promise<void>,
+): Promise<void> {
+  const started = Date.now()
+  while (waiting.size) {
+    if (Date.now() - started > QUEUE_WAIT_TIMEOUT_MS) throw new Error('Timeout à espera da fila.')
+    const byId = new Map((await getState()).items.map((i) => [i.id, i]))
+    for (const [id, target] of [...waiting]) {
+      const item = byId.get(id)
+      if (item && (item.status === 'pending' || item.status === 'running')) continue
+      waiting.delete(id)
+      await onResult(target, {
+        ok: item?.status === 'done',
+        error: item ? (item.error ?? '') : 'saiu da fila antes de terminar',
+      })
+    }
+    if (waiting.size) await sleep(1500)
+  }
 }
 
 export function getProcessNewVideosPublicStatus(): ProcessNewVideosPublicStatus {
@@ -194,7 +219,9 @@ export function getProcessNewVideosPublicStatus(): ProcessNewVideosPublicStatus 
 }
 
 /**
- * Pipeline: lista (sem trailer, excl. já shrinkados) → trailers → auto-tags --new-only → shrink ≥600MB sem backup.
+ * Pipeline «novos»: trailer padrão em todos → auto-tags --new-only → shrink dos que passam de 600 MB (sem backup).
+ * «Novo» = sem trailer, ou começado por este botão e ainda por acabar (ver newVideosPending).
+ * O shrink nunca corre antes do trailer do mesmo vídeo.
  */
 export async function startProcessNewVideos(session: number): Promise<ProcessNewVideosPublicStatus> {
   const rt = runtime()
@@ -241,174 +268,142 @@ export async function startProcessNewVideos(session: number): Promise<ProcessNew
 async function runPipeline(session: number, rootAbs: string, _sessionTitle: string): Promise<void> {
   const rt = runtime()
   const summary = emptySummary()
+  const problems: string[] = []
+  const publish = () => {
+    rt.summary = { ...summary }
+  }
 
   try {
     const found: { mainRel: string; abs: string; size: number }[] = []
     await scanVideosRecursive(rootAbs, rootAbs, found)
     summary.scanned = found.length
 
-    const candidates: ProcessNewVideosCandidate[] = []
+    type Work = ProcessNewVideosCandidate & { abs: string }
+    const work: Work[] = []
     const skipped: ProcessNewVideosSkipped[] = []
+    const pending = await loadNewVideosPending()
+    const toSet: NewVideoPending[] = []
+    const toRemove: string[] = []
 
     for (const file of found) {
-      if (trailerExistsForVideo(rootAbs, file.abs, file.mainRel)) continue
+      const hasTrailer = trailerExistsForVideo(rootAbs, file.abs, file.mainRel)
+      const unfinished = pending.get(pendingKey(file.abs))
+      if (hasTrailer && !unfinished) continue
 
-      const hist = await findSuccessfulShrinkHistory(session, file.mainRel)
-      if (hist) {
-        skipped.push({
-          mainRel: file.mainRel,
-          label: basename(file.mainRel),
-          reason: 'already_shrunk',
-        })
+      const label = basename(file.mainRel)
+      const willTrailer = !hasTrailer || unfinished?.trailerDone === false
+      const big = file.size >= NEW_VIDEOS_SHRINK_MIN_BYTES
+      // Só conta a marca vp_shrink do próprio ficheiro. Se o ffprobe falhar não se arrisca o shrink.
+      const meta = await probeVideoShrinkMeta(file.abs)
+      if (meta?.shrunk) skipped.push({ mainRel: file.mainRel, label, reason: 'already_shrunk' })
+      if (!meta) problems.push(`${label}: ffprobe não leu o vídeo`)
+      const willShrink = big && meta !== null && !meta.shrunk
+
+      if (!willTrailer && !willShrink) {
+        if (meta) toRemove.push(file.abs)
         continue
       }
-
-      candidates.push({
-        mainRel: file.mainRel,
-        label: basename(file.mainRel),
-        size: file.size,
-        willShrink: file.size >= NEW_VIDEOS_SHRINK_MIN_BYTES,
-      })
+      // Vídeo já shrinkado também leva trailer: o trailer.bat desconta a velocidade sozinho.
+      work.push({ mainRel: file.mainRel, abs: file.abs, label, size: file.size, willTrailer, willShrink })
+      toSet.push({ path: file.abs, trailerDone: !willTrailer })
     }
+    await updateNewVideosPending({ set: toSet, remove: toRemove })
 
-    summary.candidates = candidates.length
+    summary.candidates = work.length
     summary.skippedAlreadyShrunk = skipped.length
-    rt.candidates = candidates
+    rt.candidates = work.map(({ abs: _abs, ...c }) => c)
     rt.skipped = skipped
-    rt.summary = { ...summary }
+    publish()
 
-    if (!candidates.length) {
-      rt.phase = 'done'
-      rt.summary = summary
-      return
-    }
-
-    rt.phase = 'trailers'
-    const trailerIds = new Set<string>()
-    const trailerMainRels = new Set(candidates.map((c) => c.mainRel))
-    for (const c of candidates) {
-      try {
-        const after = await enqueueTrailerReprocessQueueItem({
+    if (work.length) {
+      rt.phase = 'trailers'
+      const trailerFailed = new Set<Work>()
+      const trailerJobs = new Map<string, Work>()
+      for (const c of work.filter((w) => w.willTrailer)) {
+        const id = await enqueueOrFindId(
           session,
-          mainRel: c.mainRel,
-          trailerRel: catalogTrailerRelForMain(c.mainRel),
-          label: c.label,
-          params: TRAILER_BAT_PARAMS_DEFAULT,
-        })
-        for (const i of after.items) {
-          if (
-            i.session === session &&
-            i.mainRel === c.mainRel &&
-            (i.status === 'pending' || i.status === 'running')
-          ) {
-            trailerIds.add(i.id)
-          }
-        }
+          c.mainRel,
+          () =>
+            enqueueTrailerReprocessQueueItem({
+              session,
+              mainRel: c.mainRel,
+              trailerRel: catalogTrailerRelForMain(c.mainRel),
+              label: c.label,
+              params: TRAILER_BAT_PARAMS_DEFAULT,
+            }),
+          getTrailerReprocessQueueState,
+        )
+        trailerJobs.set(id, c)
         summary.trailersEnqueued++
-      } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e)
-        if (/já está na fila/i.test(msg)) {
-          summary.trailersEnqueued++
-          const st = await getTrailerReprocessQueueState()
-          for (const i of st.items) {
-            if (
-              i.session === session &&
-              i.mainRel === c.mainRel &&
-              (i.status === 'pending' || i.status === 'running')
-            ) {
-              trailerIds.add(i.id)
-            }
-          }
+        publish()
+      }
+      await waitForQueueItems(getTrailerReprocessQueueState, trailerJobs, async (c, r) => {
+        if (!r.ok) {
+          trailerFailed.add(c)
+          problems.push(`trailer ${c.label}: ${r.error.slice(0, 160) || 'falhou'}`)
+        } else if (c.willShrink) {
+          await updateNewVideosPending({ set: [{ path: c.abs, trailerDone: true }] })
         } else {
-          throw new Error(`Trailer ${c.mainRel}: ${msg}`)
+          await updateNewVideosPending({ remove: [c.abs] })
         }
+      })
+
+      rt.phase = 'auto-tags'
+      summary.autoTagsRan = true
+      publish()
+      try {
+        const result = await runAutoTagsPipeline(process.cwd(), ['--new-only', `--session=${session}`])
+        summary.autoTagsOk = result.exitCode === 0
+        if (result.exitCode !== 0) {
+          const tail = (result.stderr || result.stdout).trim().slice(-800)
+          problems.push(`auto-tags exit ${result.exitCode}${tail ? `: ${tail}` : ''}`)
+        }
+      } catch (e: unknown) {
+        // Falha nas tags não pode travar o shrink.
+        summary.autoTagsOk = false
+        problems.push(`auto-tags: ${e instanceof Error ? e.message : String(e)}`)
       }
-      rt.summary = { ...summary }
-    }
+      publish()
 
-    await waitForQueueItemsIdle('trailer', {
-      itemIds: trailerIds,
-      session,
-      mainRels: trailerMainRels,
-    })
-
-    rt.phase = 'auto-tags'
-    summary.autoTagsRan = true
-    rt.summary = { ...summary }
-    try {
-      const result = await runAutoTagsPipeline(process.cwd(), [
-        '--new-only',
-        `--session=${session}`,
-      ])
-      summary.autoTagsOk = result.exitCode === 0
-      if (result.exitCode !== 0) {
-        const tail = (result.stderr || result.stdout).trim().slice(-800)
-        throw new Error(`auto-tags exit ${result.exitCode}${tail ? `: ${tail}` : ''}`)
-      }
-    } catch (e: unknown) {
-      summary.autoTagsOk = false
-      throw e instanceof Error ? e : new Error(String(e))
-    }
-    rt.summary = { ...summary }
-
-    const toShrink = candidates.filter((c) => c.willShrink)
-    if (toShrink.length) {
       rt.phase = 'shrink'
-      const shrinkIds = new Set<string>()
-      const shrinkMainRels = new Set(toShrink.map((c) => c.mainRel))
-      for (const c of toShrink) {
-        try {
-          const after = await enqueueShrinkInPlaceQueueItem({
-            session,
-            mainRel: c.mainRel,
-            trailerRel: catalogTrailerRelForMain(c.mainRel),
-            label: c.label,
-            params: SHRINK_IN_PLACE_PARAMS_DEFAULT,
-            skipBackup: true,
-          })
-          for (const i of after.items) {
-            if (
-              i.session === session &&
-              i.mainRel === c.mainRel &&
-              (i.status === 'pending' || i.status === 'running')
-            ) {
-              shrinkIds.add(i.id)
-            }
-          }
-          summary.shrinksEnqueued++
-        } catch (e: unknown) {
-          const msg = e instanceof Error ? e.message : String(e)
-          if (/já está na fila/i.test(msg)) {
-            summary.shrinksEnqueued++
-            const st = await getShrinkInPlaceQueueState()
-            for (const i of st.items) {
-              if (
-                i.session === session &&
-                i.mainRel === c.mainRel &&
-                (i.status === 'pending' || i.status === 'running')
-              ) {
-                shrinkIds.add(i.id)
-              }
-            }
-          } else {
-            throw new Error(`Shrink ${c.mainRel}: ${msg}`)
-          }
-        }
-        rt.summary = { ...summary }
+      const shrinkJobs = new Map<string, Work>()
+      // Sem trailer = origem provavelmente danificada: não se substitui o original (é sem backup).
+      for (const c of work.filter((w) => w.willShrink && !trailerFailed.has(w))) {
+        const id = await enqueueOrFindId(
+          session,
+          c.mainRel,
+          () =>
+            enqueueShrinkInPlaceQueueItem({
+              session,
+              mainRel: c.mainRel,
+              trailerRel: catalogTrailerRelForMain(c.mainRel),
+              label: c.label,
+              params: SHRINK_IN_PLACE_PARAMS_DEFAULT,
+              skipBackup: true,
+            }),
+          getShrinkInPlaceQueueState,
+        )
+        shrinkJobs.set(id, c)
+        summary.shrinksEnqueued++
+        publish()
       }
-      await waitForQueueItemsIdle('shrink', {
-        itemIds: shrinkIds,
-        session,
-        mainRels: shrinkMainRels,
+      await waitForQueueItems(getShrinkInPlaceQueueState, shrinkJobs, async (c, r) => {
+        if (!r.ok) problems.push(`shrink ${c.label}: ${r.error.slice(0, 160) || 'falhou'}`)
+        // «Redução insuficiente» daria o mesmo resultado outra vez; as outras falhas tentam-se no próximo clique.
+        if (r.ok || /Redução insuficiente/i.test(r.error)) {
+          await updateNewVideosPending({ remove: [c.abs] })
+        }
       })
     }
 
     rt.phase = 'done'
-    rt.summary = summary
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e)
+    problems.unshift(e instanceof Error ? e.message : String(e))
     rt.phase = 'failed'
-    rt.lastError = msg
-    rt.summary = summary
+  }
+  publish()
+  if (problems.length) {
+    const extra = problems.length > 8 ? ` | … e mais ${problems.length - 8}` : ''
+    rt.lastError = `${problems.length} problema(s): ${problems.slice(0, 8).join(' | ')}${extra}`
   }
 }

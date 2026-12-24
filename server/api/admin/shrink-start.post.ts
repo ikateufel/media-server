@@ -8,6 +8,7 @@ import {
   resolveShrinkFiles,
 } from '../../utils/shrinkJobs'
 import { normalizeShrinkCodec } from '../../utils/runShrinkBat'
+import { normalizeShrinkQuality } from '#shared/shrinkInPlaceParams'
 
 /**
  * Inicia job de shrink (shrink_video.bat por ficheiro).
@@ -31,6 +32,7 @@ export default defineEventHandler(async (event) => {
     codec?: unknown
     force?: unknown
     prioritizeSize?: unknown
+    quality?: unknown
     minSizeMb?: unknown
   } | null
 
@@ -70,6 +72,7 @@ export default defineEventHandler(async (event) => {
   const prioritizeSize =
     body?.prioritizeSize === true || body?.prioritizeSize === 'true' || body?.prioritizeSize === 1
   const minSizeMb = normalizeMinSizeMb(body?.minSizeMb ?? 0)
+  const quality = normalizeShrinkQuality(body?.quality)
 
   const snap = createShrinkJob({
     projectRoot: process.cwd(),
@@ -80,6 +83,7 @@ export default defineEventHandler(async (event) => {
     codec,
     force,
     prioritizeSize,
+    quality,
     minSizeMb,
   })
 
@@ -92,6 +96,7 @@ export default defineEventHandler(async (event) => {
     codec: snap.codec,
     force: snap.force,
     prioritizeSize: snap.prioritizeSize,
+    quality: snap.quality,
     minSizeMb: snap.minSizeMb ?? 0,
     startedAt: snap.startedAt,
   }

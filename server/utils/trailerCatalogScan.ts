@@ -12,9 +12,11 @@ import {
   trailerToMainFilename,
 } from './trailerNames'
 import { getFavoriteAtMap, getFavoriteSet, getFullProgressMap } from './libraryState'
+import { scheduleProcessMetaProbes } from './videoProcessMeta'
 import {
   getMainMetaMap,
   getTagsMapForSession,
+  getVideoProcessMetaMap,
   listTagNamesForSession,
   upsertMainFileMeta,
 } from './videoTagsDb'
@@ -244,6 +246,8 @@ export async function enrichTrailerListForSession(
     it.mainSortTimeMs = pickMainSortTimeMs(st)
   }
 
+  attachProcessMeta(session, items, mainStatsByRel)
+
   const favSet = await getFavoriteSet(session)
   const favAtMap = await getFavoriteAtMap(session)
   const progressMap = await getFullProgressMap(session)
@@ -262,6 +266,49 @@ export async function enrichTrailerListForSession(
     const sec = progressMap.get(it.mainRel)
     it.watchedSeconds = typeof sec === 'number' && Number.isFinite(sec) ? sec : null
   }
+}
+
+/**
+ * Marca de shrink / edição em cada entrada (só leitura do banco, sem ffprobe).
+ * Vídeos sem registo válido (novos ou alterados) vão para leitura em segundo plano;
+ * o ícone aparece na próxima carga da lista.
+ */
+function attachProcessMeta(
+  session: number,
+  items: TrailerListEntry[],
+  mainStatsByRel: Map<string, Stats>,
+): void {
+  const rels = items.filter((it) => it.hasMain && mainStatsByRel.has(it.mainRel)).map((it) => it.mainRel)
+  if (!rels.length) return
+  let rows: ReturnType<typeof getVideoProcessMetaMap>
+  try {
+    rows = new Map()
+    for (let i = 0; i < rels.length; i += 500) {
+      for (const [k, v] of getVideoProcessMetaMap(session, rels.slice(i, i + 500))) rows.set(k, v)
+    }
+  } catch {
+    return
+  }
+  const missing: string[] = []
+  for (const it of items) {
+    if (!it.hasMain) continue
+    const st = mainStatsByRel.get(it.mainRel)
+    if (!st) continue
+    const row = rows.get(it.mainRel)
+    if (!row || row.sizeBytes !== st.size || row.mtimeMs !== Math.floor(st.mtimeMs)) {
+      missing.push(it.mainRel)
+      continue
+    }
+    if (row.shrunk || row.edited) {
+      it.processMeta = {
+        shrunk: row.shrunk,
+        shrinkSpeed: row.shrinkSpeed,
+        edited: row.edited,
+        editSpeed: row.editSpeed,
+      }
+    }
+  }
+  if (missing.length) scheduleProcessMetaProbes(session, missing)
 }
 
 /** Metadados de catálogo (meta cache SQLite, favoritos, progresso, tags) para uma entrada isolada. */

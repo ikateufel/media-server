@@ -50,3 +50,9 @@ dist
 # Export CSV (listagens para IA / Excel)
 /data/file-lists/
 .aider*
+
+# Backup do último original substituído pelo shrink (só 1 vídeo)
+/data/shrink-last-backup/
+# Cópias de segurança locais (ex.: antes do auto-tags)
+/data/backups/
+/data/new-videos-pending.json

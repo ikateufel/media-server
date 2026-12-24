@@ -1,6 +1,6 @@
 import { createError, readBody } from 'h3'
 import { normalizeShrinkInPlaceParams } from '#shared/shrinkInPlaceParams'
-import { startShrinkInPlaceFromConfig } from '../../utils/shrinkInPlaceJobs'
+import { assertNotAlreadyShrunk, startShrinkInPlaceFromConfig } from '../../utils/shrinkInPlaceJobs'
 
 /** Shrink do vídeo completo e substitui o ficheiro original automaticamente. */
 export default defineEventHandler(async (event) => {
@@ -17,6 +17,7 @@ export default defineEventHandler(async (event) => {
     session?: unknown
     mainRel?: unknown
     params?: unknown
+    allowReshrink?: unknown
   } | null
 
   const session = Number(body?.session ?? NaN)
@@ -34,9 +35,13 @@ export default defineEventHandler(async (event) => {
       : undefined,
   )
 
+  const allowReshrink = body?.allowReshrink === true
+  await assertNotAlreadyShrunk(config, Math.floor(session), mainRel, allowReshrink)
+
   const snap = startShrinkInPlaceFromConfig(config, {
     session: Math.floor(session),
     mainRel,
+    allowReshrink,
     projectRoot: process.cwd(),
     params,
   })

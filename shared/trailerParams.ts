@@ -29,18 +29,18 @@ export interface TrailerBatParams {
 }
 
 /**
- * Padrão ~2 min a 1,5×.
- * Até 2 h: 15 s a cada 10 % (10 cortes) + 30 s finais = 180 s de origem / 1,5 ≈ 120 s.
- * Acima de 2 h: 15 s a cada 15 min, ainda perto de 2 min.
+ * Padrão ~1:30 a 1,5×.
+ * Até 2 h: 12 s a cada 10 % (10 cortes) + 15 s finais = 135 s de origem / 1,5 = 90 s.
+ * Acima de 2 h: 12 s a cada 15 min + 15 s finais (mais cortes, teto maxOutSec).
  */
 export const TRAILER_BAT_PARAMS_DEFAULT: TrailerBatParams = {
   collect: 'padrao',
-  pctSeg: 15,
+  pctSeg: 12,
   pctStep: 10,
   longMinSec: 7200,
   longStepSec: 900,
-  tailSec: 30,
-  maxOutSec: 120,
+  tailSec: 15,
+  maxOutSec: 90,
   legacySegSec: 15,
   legacyStepSec: 60,
   speed: 1.5,
@@ -193,7 +193,7 @@ export function trailerBatParamsToProcessEnv(p: TrailerBatParams): Record<string
 export const TRAILER_PARAMS_STORAGE_KEY = 'video_player_trailer_reprocess_params'
 const TRAILER_PARAMS_REV_KEY = 'video_player_trailer_reprocess_params_rev'
 /** Sobe quando o padrão do formulário muda e o localStorage antigo deve ser substituído. */
-const TRAILER_PARAMS_REV = '2'
+const TRAILER_PARAMS_REV = '3'
 
 /** Lê o formulário do trailer. Revisão nova descarta valores guardados e aplica o padrão atual. */
 export function trailerParamsFromStorage(

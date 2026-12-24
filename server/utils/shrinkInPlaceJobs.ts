@@ -1,14 +1,18 @@
+import { createError } from 'h3'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { getVideoMenuItems } from './videoMenu'
 import { runShrinkBatForFile } from './runShrinkBat'
 import { resolveTrailerReprocessVideo } from './trailerReprocessJobs'
 import { tailText } from './runLibraryBat'
+import { probeVideoShrinkMeta } from './videoShrinkMeta'
+import { getVideoProcessMeta } from './videoProcessMeta'
 import { readLibraryState, writeLibraryState, fullProgressKey } from './libraryState'
 import {
   normalizeShrinkInPlaceParams,
+  SHRINK_QUALITY_MAX_KEEP_RATIO,
   type ShrinkInPlaceParams,
 } from '#shared/shrinkInPlaceParams'
 
@@ -196,29 +200,25 @@ async function moveReplace(src: string, dest: string) {
   }
 }
 
-function expectedBackupPath(originalPath: string): string {
-  const dir = dirname(originalPath)
-  const ext = extname(originalPath)
-  const stem = basename(originalPath, ext)
-  const backupDir = join(dir, 'shrinked_backup')
-  let dest = join(backupDir, `${stem}_bak${ext}`)
-  if (!existsSync(dest)) return dest
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  return join(backupDir, `${stem}_bak_${stamp}${ext}`)
-}
+/**
+ * Backup só do último original substituído, numa pasta fixa do projecto
+ * (em vez de `shrinked_backup\` ao lado de cada vídeo, que se acumulava).
+ * Cada shrink novo apaga o backup anterior antes de guardar o seu.
+ */
+const SHRINK_LAST_BACKUP_DIR = () => join(process.cwd(), 'data', 'shrink-last-backup')
 
-async function backupOriginalBeforeReplace(originalPath: string): Promise<string> {
-  const dest = expectedBackupPath(originalPath)
-  await mkdir(dirname(dest), { recursive: true })
-  await copyFile(originalPath, dest)
+const SHRINK_BACKUP_ENABLED = true
+
+async function moveOriginalToLastBackup(src: string, originalPath: string): Promise<string> {
+  const dir = SHRINK_LAST_BACKUP_DIR()
+  await mkdir(dir, { recursive: true })
+  for (const name of await readdir(dir)) {
+    await rm(join(dir, name), { recursive: true, force: true })
+  }
+  const dest = join(dir, basename(originalPath))
+  await moveReplace(src, dest)
   return dest
 }
-
-/**
- * Backup do original (shrinked_backup) desativado por agora.
- * O código de backup mantém-se intacto — basta voltar a `true` para reativar.
- */
-const SHRINK_BACKUP_ENABLED = false
 
 async function replaceOriginalWithShrinked(opts: {
   originalPath: string
@@ -226,7 +226,23 @@ async function replaceOriginalWithShrinked(opts: {
   skipBackup?: boolean
 }): Promise<{ finalPath: string; backupPath: string | null }> {
   const skipBackup = Boolean(opts.skipBackup) || !SHRINK_BACKUP_ENABLED
-  const backupPath = skipBackup ? null : await backupOriginalBeforeReplace(opts.originalPath)
+  let backupPath: string | null = null
+  /** O original já não é preciso: vai para o backup do último shrink, ou é apagado. */
+  const discardOriginal = async (src: string) => {
+    if (!skipBackup) {
+      try {
+        backupPath = await moveOriginalToLastBackup(src, opts.originalPath)
+        return
+      } catch {
+        /* backup falhou: segue e apaga, o shrink já está no lugar */
+      }
+    }
+    try {
+      await unlink(src)
+    } catch {
+      /* */
+    }
+  }
 
   const dest = finalMainPath(opts.originalPath)
   const destSameAsOrig =
@@ -250,11 +266,7 @@ async function replaceOriginalWithShrinked(opts: {
       }
       throw e
     }
-    try {
-      await unlink(tmp)
-    } catch {
-      /* */
-    }
+    await discardOriginal(tmp)
   } else {
     try {
       await unlink(dest)
@@ -262,15 +274,12 @@ async function replaceOriginalWithShrinked(opts: {
       /* */
     }
     await moveReplace(opts.shrinkedPath, dest)
-    try {
-      await unlink(opts.originalPath)
-    } catch {
-      /* */
-    }
+    await discardOriginal(opts.originalPath)
   }
 
   try {
-    await rm(dirname(opts.shrinkedPath), { recursive: false })
+    // rmdir só apaga se estiver vazia (rm sem recursive nunca apagava pastas → acumulavam).
+    await rmdir(dirname(opts.shrinkedPath))
   } catch {
     /* pasta shrinked pode ter outros ficheiros */
   }
@@ -297,6 +306,7 @@ async function runJob(
   libraryRoot: string,
   params: ShrinkInPlaceParams,
   skipBackup = false,
+  allowReshrink = false,
 ) {
   const effectiveSkipBackup = skipBackup || !SHRINK_BACKUP_ENABLED
   try {
@@ -304,11 +314,25 @@ async function runJob(
     pushLine(
       job,
       'meta',
-      `[INICIO] params: ${params.speed}x · ${params.height}px · ${params.codec}${params.prioritizeSize ? ' · priorizar tamanho' : ''} · force${effectiveSkipBackup ? ' · sem backup' : ''}`,
+      `[INICIO] params: ${params.speed}x · ${params.height}px · ${params.codec} · qualidade ${params.quality}${params.prioritizeSize ? ' · priorizar tamanho' : ''} · force${effectiveSkipBackup ? ' · sem backup' : ''}`,
     )
     pushLine(job, 'meta', `[INICIO] mainRel=${job.snapshot.mainRel} · session=${job.snapshot.session}`)
     const shrinkedPath = expectedShrinkedOutputPath(videoPath)
     pushLine(job, 'meta', `[INICIO] saída esperada: ${shrinkedPath}`)
+    // O bat corre com --force (substitui em shrinked\): a protecção contra shrink duplo fica aqui.
+    const srcMeta = await probeVideoShrinkMeta(videoPath)
+    if (srcMeta?.shrunk) {
+      if (!allowReshrink) {
+        const msg = `${alreadyShrunkMessage(srcMeta.speed)} Nada foi feito — confirme para encolher outra vez.`
+        job.snapshot.error = msg
+        pushLine(job, 'meta', `[SKIP] ${msg}`)
+        setStatus(job, 'failed', 0)
+        return
+      }
+      pushLine(job, 'meta', `[AVISO] ${alreadyShrunkMessage(srcMeta.speed)} A repetir por confirmação do utilizador.`)
+    } else if (srcMeta === null) {
+      pushLine(job, 'meta', '[AVISO] ffprobe não leu a marca vp_shrink da origem — a continuar.')
+    }
     const r = await runShrinkBatForFile({
       projectRoot,
       videoAbsolutePath: videoPath,
@@ -317,6 +341,7 @@ async function runJob(
       codec: params.codec,
       force: true,
       prioritizeSize: params.prioritizeSize,
+      quality: params.quality,
       onLine: (stream, text) => pushLine(job, stream, text),
     })
     job.snapshot.exitCode = r.exitCode
@@ -366,6 +391,25 @@ async function runJob(
       `[OK] shrinked criado: ${basename(shrinkedPath)} (${Math.round(outStat.size / 1024 / 1024)} MB)`,
     )
 
+    // Prova de que o shrink correu até ao fim: o encode grava vp_shrink no contentor.
+    const outMeta = await probeVideoShrinkMeta(shrinkedPath)
+    if (!outMeta?.shrunk) {
+      const msg =
+        outMeta === null
+          ? 'Não foi possível ler os metadados da saída (ffprobe). Shrink não confirmado; original mantido.'
+          : 'A saída não tem a marca vp_shrink: shrink não confirmado. Original mantido.'
+      job.snapshot.error = msg
+      pushLine(job, 'meta', `[ERRO] ${msg}`)
+      pushLine(job, 'meta', `[ERRO] saída por confirmar em: ${shrinkedPath}`)
+      setStatus(job, 'failed', 1)
+      return
+    }
+    pushLine(
+      job,
+      'meta',
+      `[OK] marca vp_shrink confirmada na saída${outMeta.speed ? ` (velocidade ${outMeta.speed}x)` : ''}`,
+    )
+
     let origBytes = 0
     try {
       origBytes = (await stat(videoPath)).size
@@ -373,7 +417,8 @@ async function runJob(
       origBytes = 0
     }
     if (origBytes > 0) {
-      const maxKeepBytes = Math.floor(origBytes * 0.7)
+      const keepRatio = SHRINK_QUALITY_MAX_KEEP_RATIO[params.quality] ?? 0.7
+      const maxKeepBytes = Math.floor(origBytes * keepRatio)
       const pct = Math.round((outStat.size * 100) / origBytes)
       pushLine(
         job,
@@ -381,7 +426,8 @@ async function runJob(
         `[META] tamanho: origem ${Math.round(origBytes / 1024 / 1024)} MB → shrinked ${Math.round(outStat.size / 1024 / 1024)} MB (${pct}% do original)`,
       )
       if (outStat.size > maxKeepBytes) {
-        const msg = `Redução insuficiente (${pct}% do original — precisa ≤70%, ≥30% de corte). Original mantido; shrinked apagado.`
+        const limitPct = Math.round(keepRatio * 100)
+        const msg = `Redução insuficiente (${pct}% do original — precisa ≤${limitPct}% na qualidade ${params.quality}). Original mantido; shrinked apagado.`
         job.snapshot.error = msg
         pushLine(job, 'meta', `[SKIP] ${msg}`)
         try {
@@ -409,6 +455,8 @@ async function runJob(
       })
       const newMainRel = toPosixRel(finalPath, libraryRoot)
       await remapProgressMainRel(job.snapshot.session, job.snapshot.mainRel, newMainRel)
+      // Guarda já no banco a marca do ficheiro novo (ícone «shrinkado» sem ler o ficheiro outra vez).
+      await getVideoProcessMeta(job.snapshot.session, newMainRel, finalPath, { force: true }).catch(() => null)
       if (backupPath) {
         pushLine(job, 'meta', `[BACKUP] original em ${backupPath}`)
       } else {
@@ -441,6 +489,8 @@ export function createShrinkInPlaceJob(opts: {
   title: string
   params: ShrinkInPlaceParams
   skipBackup?: boolean
+  /** Encolher mesmo que a origem já tenha a marca vp_shrink (o utilizador confirmou). */
+  allowReshrink?: boolean
 }): ShrinkInPlaceSnapshot {
   pruneOldJobs()
   const id = randomUUID()
@@ -468,6 +518,7 @@ export function createShrinkInPlaceJob(opts: {
     opts.libraryRoot,
     opts.params,
     Boolean(opts.skipBackup),
+    Boolean(opts.allowReshrink),
   )
   return snapshot
 }
@@ -495,6 +546,7 @@ export function startShrinkInPlaceFromConfig(
     projectRoot: string
     params?: Partial<ShrinkInPlaceParams> | Record<string, unknown> | null
     skipBackup?: boolean
+    allowReshrink?: boolean
   },
 ): ShrinkInPlaceSnapshot {
   const menu = getVideoMenuItems(config)
@@ -511,5 +563,32 @@ export function startShrinkInPlaceFromConfig(
     title: resolved.title,
     params,
     skipBackup: Boolean(opts.skipBackup),
+    allowReshrink: Boolean(opts.allowReshrink),
+  })
+}
+
+function alreadyShrunkMessage(speed: number | null): string {
+  return `Este vídeo já foi encolhido (marca vp_shrink${speed ? `, ${speed}x` : ''}).`
+}
+
+/**
+ * Lê a marca vp_shrink do vídeo antes de um pedido manual de shrink.
+ * Lança 409 (`data.code = 'already_shrunk'`) se já estiver encolhido e não houver `allowReshrink`.
+ */
+export async function assertNotAlreadyShrunk(
+  config: Parameters<typeof getVideoMenuItems>[0],
+  session: number,
+  mainRel: string,
+  allowReshrink: boolean,
+): Promise<void> {
+  if (allowReshrink) return
+  const menu = getVideoMenuItems(config)
+  const resolved = resolveTrailerReprocessVideo(menu, session, mainRel)
+  const meta = await probeVideoShrinkMeta(resolved.path)
+  if (!meta?.shrunk) return
+  throw createError({
+    statusCode: 409,
+    statusMessage: alreadyShrunkMessage(meta.speed),
+    data: { code: 'already_shrunk', speed: meta.speed, mainRel: resolved.mainRel },
   })
 }

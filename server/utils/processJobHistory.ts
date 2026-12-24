@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createPersistGate } from './atomicJsonFile'
 
 export type ProcessJobKind = 'shrink' | 'trailer'
 export type ProcessJobHistoryStatus = 'done' | 'failed'
@@ -103,7 +104,16 @@ async function writeAll(items: ProcessJobHistoryEntry[]) {
   await writeFile(HISTORY_FILE(), JSON.stringify({ items: capped }, null, 2), 'utf8')
 }
 
-export async function appendProcessJobHistory(
+const runHistoryWrite = createPersistGate()
+
+/** Ler-e-gravar em série: dois jobs a acabar juntos apagavam o registo um do outro. */
+export function appendProcessJobHistory(
+  entry: Omit<ProcessJobHistoryEntry, 'id'> & { id?: string },
+): Promise<void> {
+  return runHistoryWrite(() => appendEntry(entry))
+}
+
+async function appendEntry(
   entry: Omit<ProcessJobHistoryEntry, 'id'> & { id?: string },
 ): Promise<void> {
   const items = await readAll()
@@ -158,10 +168,9 @@ function normRel(rel: string): string {
     .toLowerCase()
 }
 
-function baseName(rel: string): string {
-  const n = normRel(rel)
-  const i = n.lastIndexOf('/')
-  return i >= 0 ? n.slice(i + 1) : n
+/** O shrink pode trocar a extensão (mkv → mp4); a pasta conta (há muitos «001.mp4»). */
+function relWithoutExt(rel: string): string {
+  return normRel(rel).replace(/\.[^./]+$/, '')
 }
 
 /** Último shrink in-place com sucesso para este título (histórico permanente). */
@@ -173,12 +182,11 @@ export async function findSuccessfulShrinkHistory(
   if (!Number.isFinite(s) || s < 0) return null
   const want = normRel(mainRel)
   if (!want) return null
-  const wantBase = baseName(want)
+  const wantStem = relWithoutExt(want)
   const items = await readProcessJobHistory({ kind: 'shrink', limit: HISTORY_MAX })
   for (const e of items) {
     if (e.status !== 'done' || e.session !== s) continue
-    const got = normRel(e.mainRel)
-    if (got === want || baseName(got) === wantBase) return e
+    if (relWithoutExt(e.mainRel) === wantStem) return e
   }
   return null
 }

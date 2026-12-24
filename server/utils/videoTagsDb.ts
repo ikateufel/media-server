@@ -250,6 +250,18 @@ function openDb(): DatabaseSync {
       birthtime_ms INTEGER,
       PRIMARY KEY (session, main_rel)
     );
+    CREATE TABLE IF NOT EXISTS video_process_meta (
+      session INTEGER NOT NULL,
+      main_rel TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      mtime_ms INTEGER NOT NULL,
+      shrunk INTEGER NOT NULL DEFAULT 0,
+      shrink_speed REAL,
+      edited INTEGER NOT NULL DEFAULT 0,
+      edit_speed REAL,
+      probed_at TEXT NOT NULL,
+      PRIMARY KEY (session, main_rel)
+    );
     CREATE TABLE IF NOT EXISTS recent_playback (
       session INTEGER NOT NULL,
       trailer_rel TEXT NOT NULL,
@@ -737,6 +749,96 @@ export function getMainMetaMap(session: number, mainRels: string[]): Map<string,
   return out
 }
 
+/** Marcas de processamento lidas do ficheiro (vp_shrink / vp_edit), válidas para este tamanho+mtime. */
+export interface VideoProcessMetaRow {
+  sizeBytes: number
+  mtimeMs: number
+  shrunk: boolean
+  shrinkSpeed: number | null
+  edited: boolean
+  editSpeed: number | null
+}
+
+export function getVideoProcessMetaRow(session: number, mainRel: string): VideoProcessMetaRow | null {
+  const r = getVideoTagsDb()
+    .prepare(
+      `SELECT size_bytes, mtime_ms, shrunk, shrink_speed, edited, edit_speed
+       FROM video_process_meta WHERE session = ? AND main_rel = ?`,
+    )
+    .get(session, mainRel) as
+    | { size_bytes: number; mtime_ms: number; shrunk: number; shrink_speed: number | null; edited: number; edit_speed: number | null }
+    | undefined
+  if (!r) return null
+  return {
+    sizeBytes: r.size_bytes,
+    mtimeMs: r.mtime_ms,
+    shrunk: r.shrunk === 1,
+    shrinkSpeed: r.shrink_speed,
+    edited: r.edited === 1,
+    editSpeed: r.edit_speed,
+  }
+}
+
+/** Vários títulos de uma vez (só o que está no banco; sem ler ficheiros). */
+export function getVideoProcessMetaMap(session: number, mainRels: string[]): Map<string, VideoProcessMetaRow> {
+  const out = new Map<string, VideoProcessMetaRow>()
+  if (!mainRels.length) return out
+  const placeholders = mainRels.map(() => '?').join(', ')
+  const rows = getVideoTagsDb()
+    .prepare(
+      `SELECT main_rel, size_bytes, mtime_ms, shrunk, shrink_speed, edited, edit_speed
+       FROM video_process_meta WHERE session = ? AND main_rel IN (${placeholders})`,
+    )
+    .all(session, ...mainRels) as {
+    main_rel: string
+    size_bytes: number
+    mtime_ms: number
+    shrunk: number
+    shrink_speed: number | null
+    edited: number
+    edit_speed: number | null
+  }[]
+  for (const r of rows) {
+    out.set(r.main_rel, {
+      sizeBytes: r.size_bytes,
+      mtimeMs: r.mtime_ms,
+      shrunk: r.shrunk === 1,
+      shrinkSpeed: r.shrink_speed,
+      edited: r.edited === 1,
+      editSpeed: r.edit_speed,
+    })
+  }
+  return out
+}
+
+export function upsertVideoProcessMeta(session: number, mainRel: string, row: VideoProcessMetaRow): void {
+  getVideoTagsDb()
+    .prepare(
+      `INSERT INTO video_process_meta
+         (session, main_rel, size_bytes, mtime_ms, shrunk, shrink_speed, edited, edit_speed, probed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session, main_rel) DO UPDATE SET
+         size_bytes = excluded.size_bytes,
+         mtime_ms = excluded.mtime_ms,
+         shrunk = excluded.shrunk,
+         shrink_speed = excluded.shrink_speed,
+         edited = excluded.edited,
+         edit_speed = excluded.edit_speed,
+         probed_at = excluded.probed_at`,
+    )
+    .run(
+      session,
+      mainRel,
+      row.sizeBytes,
+      Math.floor(row.mtimeMs),
+      row.shrunk ? 1 : 0,
+      row.shrinkSpeed,
+      row.edited ? 1 : 0,
+      row.editSpeed,
+      new Date().toISOString(),
+    )
+}
+
 export function upsertMainFileMeta(
   session: number,
   mainRel: string,
@@ -769,6 +871,11 @@ export function transferTitleBetweenSessions(
       trailerRel,
     )
     d.prepare('UPDATE main_file_meta SET session = ? WHERE session = ? AND main_rel = ?').run(
+      toSession,
+      fromSession,
+      mainRel,
+    )
+    d.prepare('UPDATE OR REPLACE video_process_meta SET session = ? WHERE session = ? AND main_rel = ?').run(
       toSession,
       fromSession,
       mainRel,

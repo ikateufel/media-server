@@ -14,6 +14,7 @@ export interface ProcessNewVideosCandidate {
   mainRel: string
   label: string
   size: number
+  willTrailer: boolean
   willShrink: boolean
 }
 

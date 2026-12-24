@@ -3,11 +3,14 @@ import { stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { createError } from 'h3'
 import { runShrinkBatForFile, type ShrinkCodec, type ShrinkSpeed } from './runShrinkBat'
+import type { ShrinkQuality } from '#shared/shrinkInPlaceParams'
 import { logIfOutputLargerThanSource, logShrinkBitrateRetry, oversizedOutputMessage, type OversizedOutputEntry } from './oversizedOutputLog'
 import { logShrinkPhaseRun } from './shrinkPhaseRunLog'
 import { logShrinkMultipassEntry } from './shrinkMultipassLog'
 import { assessShrinkSourceFile } from './shrinkSourceProbe'
 import { tailText } from './runLibraryBat'
+import { probeVideoShrinkMeta } from './videoShrinkMeta'
+import { existsSync } from 'node:fs'
 import { hasPathTraversal, resolveMediaFileUnderRoot } from './videoPaths'
 import { isVideoFileName } from '#shared/videoExtensions'
 
@@ -50,6 +53,7 @@ export interface ShrinkJobSnapshot {
   codec: ShrinkCodec
   force: boolean
   prioritizeSize: boolean
+  quality?: ShrinkQuality
   minSizeMb?: number
   startedAt: number
   endedAt: number | null
@@ -523,6 +527,7 @@ async function runJob(job: InternalJob, projectRoot: string) {
           codec: job.snapshot.codec,
           force: job.snapshot.force,
           prioritizeSize: job.snapshot.prioritizeSize,
+          quality: job.snapshot.quality ?? 'balanced',
           onSpawn: (pid) => {
             job.currentPid = pid
             if (job.cancelRequested && pid != null) {
@@ -588,6 +593,26 @@ async function runJob(job: InternalJob, projectRoot: string) {
             job.snapshot.totals = recomputeShrinkTotals(job.snapshot.results)
           }
         }
+        // Prova de que o shrink correu até ao fim: a saída tem de trazer a marca vp_shrink.
+        if (r.exitCode === 0 && slot.skipCount === 0 && !slot.oversizedOutput) {
+          const outPath = join(dirname(slot.path), 'shrinked', `${basename(slot.path, extname(slot.path))}.mp4`)
+          if (existsSync(outPath)) {
+            const outMeta = await probeVideoShrinkMeta(outPath)
+            if (!outMeta?.shrunk) {
+              const msg =
+                outMeta === null
+                  ? 'ffprobe não leu os metadados da saída — shrink não confirmado'
+                  : 'saída sem a marca vp_shrink — shrink não confirmado'
+              slot.okCount = 0
+              slot.errCount = Math.max(1, slot.errCount)
+              pushFailedItem(slot, slot.rel, msg)
+              pushLine(job, i, 'stderr', `[ERRO] ${slot.rel} — ${msg}`)
+              job.snapshot.totals = recomputeShrinkTotals(job.snapshot.results)
+            } else {
+              pushLine(job, i, 'meta', `[OK] marca vp_shrink confirmada em ${basename(outPath)}`)
+            }
+          }
+        }
         if (slot.okCount === 0 && slot.errCount === 0 && slot.skipCount === 0 && !slot.oversizedOutput) {
           if (r.exitCode === 0) {
             slot.okCount = 1
@@ -645,6 +670,7 @@ export interface CreateShrinkJobOpts {
   codec: ShrinkCodec
   force: boolean
   prioritizeSize: boolean
+  quality?: ShrinkQuality
   minSizeMb?: number
 }
 
@@ -668,6 +694,7 @@ export function createShrinkJob(opts: CreateShrinkJobOpts): ShrinkJobSnapshot {
     codec: opts.codec,
     force: opts.force,
     prioritizeSize: opts.prioritizeSize,
+    quality: opts.quality ?? 'balanced',
     minSizeMb: normalizeMinSizeMb(opts.minSizeMb ?? 0),
     startedAt: Date.now(),
     endedAt: null,
@@ -691,7 +718,7 @@ export function createShrinkJob(opts: CreateShrinkJobOpts): ShrinkJobSnapshot {
     internal,
     -1,
     'meta',
-    `[INICIO] shrink ${results.length} ficheiro(s) · ${opts.speed}x · altura ${opts.height}px · codec ${opts.codec}${opts.prioritizeSize ? ' · priorizar tamanho' : ''}${snapshot.minSizeMb > 0 ? ` · ignorar < ${snapshot.minSizeMb} MB` : ''} · origem ${opts.sourceRoot}`,
+    `[INICIO] shrink ${results.length} ficheiro(s) · ${opts.speed}x · altura ${opts.height}px · codec ${opts.codec} · qualidade ${opts.quality ?? 'balanced'}${opts.prioritizeSize ? ' · priorizar tamanho' : ''}${snapshot.minSizeMb > 0 ? ` · ignorar < ${snapshot.minSizeMb} MB` : ''} · origem ${opts.sourceRoot}`,
   )
   void runJob(internal, opts.projectRoot)
   return snapshot
