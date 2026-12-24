@@ -639,6 +639,7 @@
           @open-move="openMoveTitleDialog()"
           @open-editor="openCurrentVideoInEditor"
           @open-trailer-reprocess="openTrailerReprocessDialog"
+          @open-trailer-editor="openCurrentVideoInTrailerEditor"
           @open-shrink="openShrinkInPlaceDialog"
           @delete-title="focusedIndex !== null && deleteTitleAtIndex(focusedIndex)"
           @reveal="revealPlayingFileInExplorer"
@@ -703,6 +704,7 @@
           @open-move="openMoveTitleDialog()"
           @open-editor="openCurrentVideoInEditor"
           @open-trailer-reprocess="openTrailerReprocessDialog"
+          @open-trailer-editor="openCurrentVideoInTrailerEditor"
           @open-shrink="openShrinkInPlaceDialog"
           @delete-title="activeIndex !== null && deleteTitleAtIndex(activeIndex)"
           @reveal="revealPlayingFileInExplorer"
@@ -6949,6 +6951,15 @@ function openCurrentVideoInEditor() {
   q.set('file', entry.mainRel.replace(/\\/g, '/'))
   q.set('useVideo', '1')
   void navigateTo(`/editor?${q.toString()}`)
+}
+
+function openCurrentVideoInTrailerEditor() {
+  const entry = editorOpenEntry.value
+  if (!entry?.hasMain) return
+  const q = new URLSearchParams()
+  q.set('session', String(libSession(entry)))
+  q.set('file', entry.mainRel.replace(/\\/g, '/'))
+  void navigateTo(`/trailer-editor?${q.toString()}`)
 }
 
 function applyTrailerQueueState(state: TrailerQueueServerState) {

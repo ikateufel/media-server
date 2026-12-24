@@ -252,6 +252,7 @@
               @open-move="openMoveDialog(v)"
               @open-editor="openEditorFor(v)"
               @open-trailer-reprocess="enqueueTrailerReprocess(v)"
+              @open-trailer-editor="openEditorFor(v, '/trailer-editor')"
               @open-shrink="openShrinkDialog(v)"
               @delete-title="deleteVideoTitle(v)"
               @reveal="revealVideo(v)"
@@ -1060,7 +1061,7 @@ function hideTagsFor(v: DupVideo) {
   tagInputOpen[key] = false
 }
 
-function openEditorFor(v: DupVideo) {
+function openEditorFor(v: DupVideo, page = '/editor') {
   const meta = cardMeta(v)
   if (!meta?.mainRel) {
     err.value = 'Sem ficheiro completo para o editor.'
@@ -1069,7 +1070,7 @@ function openEditorFor(v: DupVideo) {
   const q = new URLSearchParams()
   q.set('session', String(titleRef(v).session))
   q.set('file', meta.mainRel)
-  navigateTo(`/editor?${q.toString()}`)
+  navigateTo(`${page}?${q.toString()}`)
 }
 
 function openMoveDialog(v: DupVideo) {

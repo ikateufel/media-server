@@ -143,7 +143,41 @@ export function isEntryPartiallyWatched(entry: TrailerListEntry): boolean {
 
 export function apiVideoUrl(rel: string, session: number) {
   const s = Number.isFinite(session) && session >= 0 ? Math.floor(session) : 0
-  return `/api/video?rel=${encodeURIComponent(rel)}&session=${s}`
+  const v = replacedTrailerVersion(rel, s)
+  return `/api/video?rel=${encodeURIComponent(rel)}&session=${s}${v ? `&v=${v}` : ''}`
+}
+
+const REPLACED_TRAILERS_KEY = 'vp-replaced-trailers'
+/** As miniaturas ficam 7 dias em cache no browser; depois disso a marca já não faz falta. */
+const REPLACED_TRAILERS_TTL_MS = 8 * 24 * 3600_000
+
+function readReplacedTrailers(): Record<string, number> {
+  if (typeof localStorage === 'undefined') return {}
+  try {
+    const raw = JSON.parse(localStorage.getItem(REPLACED_TRAILERS_KEY) ?? '{}') as Record<string, number>
+    const limit = Date.now() - REPLACED_TRAILERS_TTL_MS
+    return Object.fromEntries(Object.entries(raw ?? {}).filter(([, at]) => at > limit))
+  } catch {
+    return {}
+  }
+}
+
+/** Trailer regravado no mesmo caminho: muda o URL para não tocar a versão antiga em cache. */
+export function markTrailerReplaced(rel: string, session: number) {
+  const next = { ...readReplacedTrailers(), [`${session}|${rel}`]: Date.now() }
+  replacedTrailers = next
+  try {
+    localStorage.setItem(REPLACED_TRAILERS_KEY, JSON.stringify(next))
+  } catch {
+    /* sem armazenamento vale só até recarregar a página */
+  }
+}
+
+let replacedTrailers: Record<string, number> | null = null
+function replacedTrailerVersion(rel: string, session: number): number | undefined {
+  if (typeof window === 'undefined') return undefined
+  replacedTrailers ??= readReplacedTrailers()
+  return replacedTrailers[`${session}|${rel}`]
 }
 
 /** Lê `rel` e `session` de um URL criado por {@link apiVideoUrl} (path relativo ou absoluto). */
@@ -186,5 +220,7 @@ export function catalogPreviewFrameUrl(previewRel: string, session: number, slot
   q.set('session', String(sess))
   q.set('rel', previewRel)
   q.set('slot', String(s))
+  const v = replacedTrailerVersion(previewRel, sess)
+  if (v) q.set('v', String(v))
   return `/api/library/preview-frame?${q.toString()}`
 }

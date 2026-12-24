@@ -72,6 +72,10 @@ Ajuste fino no `.env`: **`TRAILER_PCT_SEG`**, **`TRAILER_PCT_STEP`**, **`TRAILER
 
 **`preview.bat`** (job «Trailer + preview» no Admin) já **não** gera `preview/*.mp4` — só aquece **miniaturas JPEG** em `.thumb_cache/` a partir dos trailers. O palco toca sempre o **trailer**; ficheiros antigos em `preview/` ficam legados e não são usados para reprodução. Para libertar espaço: `npm run clear-preview-videos` (lista) ou `npm run clear-preview-videos -- --delete` (envia vídeos em `preview/` para a lixeira; **`.thumb_cache/` intacto**).
 
+## Editor de trailer (`/trailer-editor`)
+
+Botão da **tesoura** na barra do reprodutor: escolhem-se os trechos pelas cenas ou pela linha do tempo, ouve-se a prévia sem renderizar e «Gerar trailer» grava em `trailers/` (o anterior vai para a Lixeira). Os trechos codificados ficam 24 h em `data/bat-work/trailer-editor/`, por isso reordenar ou mudar um só trecho não recodifica os outros. `USE_NVENC=0` força CPU.
+
 ## Admin (`/admin`)
 
 Com **`VIDEO_ADMIN_TOKEN`** definido no servidor, guarda o token na página Admin e usa:
