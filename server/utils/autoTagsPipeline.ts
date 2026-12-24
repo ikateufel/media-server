@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const OUTPUT_CAP_CHARS = 400_000
+/** Demora ~30 s por biblioteca; se um passo travar, o pipeline «novos» não pode ficar preso à espera. */
+const PIPELINE_TIMEOUT_MS = 20 * 60_000
 
 export type AutoTagsPipelineResult = {
   exitCode: number
@@ -72,14 +74,27 @@ export function runAutoTagsPipeline(
     child.stderr?.setEncoding('utf8')
     child.stdout?.on('data', (c: string) => append('out', c))
     child.stderr?.on('data', (c: string) => append('err', c))
-    child.on('error', reject)
-    child.on('close', (code) =>
+    const timer = setTimeout(() => {
+      append('err', '\n[auto-tags] Tempo esgotado; processo terminado.')
+      // Cada passo é um processo filho: no Windows é preciso terminar a árvore toda.
+      if (process.platform === 'win32' && child.pid) {
+        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill())
+      } else {
+        child.kill()
+      }
+    }, PIPELINE_TIMEOUT_MS)
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      reject(e)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
       resolve({
         exitCode: code ?? 1,
         stdout,
         stderr,
         truncated: stdoutTrunc || stderrTrunc,
-      }),
-    )
+      })
+    })
   })
 }

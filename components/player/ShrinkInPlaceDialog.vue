@@ -40,7 +40,7 @@
             <label class="trailer-reprocess-field">
               <span class="trailer-reprocess-label">Velocidade (×)</span>
               <select v-model.number="form.speed" class="admin-input">
-                <option v-for="s in SHRINK_IN_PLACE_SPEED_OPTIONS" :key="s" :value="s">{{ s }}×</option>
+                <option v-for="s in SHRINK_IN_PLACE_SPEED_OPTIONS" :key="s" :value="s">{{ s === 1 ? '1× (só recodifica)' : `${s}×` }}</option>
               </select>
             </label>
             <label class="trailer-reprocess-field trailer-reprocess-field--full">

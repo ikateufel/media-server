@@ -315,9 +315,9 @@ async function runPipeline(session: number, rootAbs: string, _sessionTitle: stri
     rt.skipped = skipped
     publish()
 
+    const trailerFailed = new Set<Work>()
     if (work.length) {
       rt.phase = 'trailers'
-      const trailerFailed = new Set<Work>()
       const trailerJobs = new Map<string, Work>()
       for (const c of work.filter((w) => w.willTrailer)) {
         const id = await enqueueOrFindId(
@@ -347,54 +347,55 @@ async function runPipeline(session: number, rootAbs: string, _sessionTitle: stri
           await updateNewVideosPending({ remove: [c.abs] })
         }
       })
-
-      rt.phase = 'auto-tags'
-      summary.autoTagsRan = true
-      publish()
-      try {
-        const result = await runAutoTagsPipeline(process.cwd(), ['--new-only', `--session=${session}`])
-        summary.autoTagsOk = result.exitCode === 0
-        if (result.exitCode !== 0) {
-          const tail = (result.stderr || result.stdout).trim().slice(-800)
-          problems.push(`auto-tags exit ${result.exitCode}${tail ? `: ${tail}` : ''}`)
-        }
-      } catch (e: unknown) {
-        // Falha nas tags não pode travar o shrink.
-        summary.autoTagsOk = false
-        problems.push(`auto-tags: ${e instanceof Error ? e.message : String(e)}`)
-      }
-      publish()
-
-      rt.phase = 'shrink'
-      const shrinkJobs = new Map<string, Work>()
-      // Sem trailer = origem provavelmente danificada: não se substitui o original (é sem backup).
-      for (const c of work.filter((w) => w.willShrink && !trailerFailed.has(w))) {
-        const id = await enqueueOrFindId(
-          session,
-          c.mainRel,
-          () =>
-            enqueueShrinkInPlaceQueueItem({
-              session,
-              mainRel: c.mainRel,
-              trailerRel: catalogTrailerRelForMain(c.mainRel),
-              label: c.label,
-              params: SHRINK_IN_PLACE_PARAMS_DEFAULT,
-              skipBackup: true,
-            }),
-          getShrinkInPlaceQueueState,
-        )
-        shrinkJobs.set(id, c)
-        summary.shrinksEnqueued++
-        publish()
-      }
-      await waitForQueueItems(getShrinkInPlaceQueueState, shrinkJobs, async (c, r) => {
-        if (!r.ok) problems.push(`shrink ${c.label}: ${r.error.slice(0, 160) || 'falhou'}`)
-        // «Redução insuficiente» daria o mesmo resultado outra vez; as outras falhas tentam-se no próximo clique.
-        if (r.ok || /Redução insuficiente/i.test(r.error)) {
-          await updateNewVideosPending({ remove: [c.abs] })
-        }
-      })
     }
+
+    // Sempre, mesmo sem trailer/shrink a fazer: apanha vídeos que já têm trailer mas ficaram sem tags.
+    rt.phase = 'auto-tags'
+    summary.autoTagsRan = true
+    publish()
+    try {
+      const result = await runAutoTagsPipeline(process.cwd(), ['--new-only', `--session=${session}`])
+      summary.autoTagsOk = result.exitCode === 0
+      if (result.exitCode !== 0) {
+        const tail = (result.stderr || result.stdout).trim().slice(-800)
+        problems.push(`auto-tags exit ${result.exitCode}${tail ? `: ${tail}` : ''}`)
+      }
+    } catch (e: unknown) {
+      // Falha nas tags não pode travar o shrink.
+      summary.autoTagsOk = false
+      problems.push(`auto-tags: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    publish()
+
+    rt.phase = 'shrink'
+    const shrinkJobs = new Map<string, Work>()
+    // Sem trailer = origem provavelmente danificada: não se substitui o original (é sem backup).
+    for (const c of work.filter((w) => w.willShrink && !trailerFailed.has(w))) {
+      const id = await enqueueOrFindId(
+        session,
+        c.mainRel,
+        () =>
+          enqueueShrinkInPlaceQueueItem({
+            session,
+            mainRel: c.mainRel,
+            trailerRel: catalogTrailerRelForMain(c.mainRel),
+            label: c.label,
+            params: SHRINK_IN_PLACE_PARAMS_DEFAULT,
+            skipBackup: true,
+          }),
+        getShrinkInPlaceQueueState,
+      )
+      shrinkJobs.set(id, c)
+      summary.shrinksEnqueued++
+      publish()
+    }
+    await waitForQueueItems(getShrinkInPlaceQueueState, shrinkJobs, async (c, r) => {
+      if (!r.ok) problems.push(`shrink ${c.label}: ${r.error.slice(0, 160) || 'falhou'}`)
+      // «Redução insuficiente» daria o mesmo resultado outra vez; as outras falhas tentam-se no próximo clique.
+      if (r.ok || /Redução insuficiente/i.test(r.error)) {
+        await updateNewVideosPending({ remove: [c.abs] })
+      }
+    })
 
     rt.phase = 'done'
   } catch (e: unknown) {

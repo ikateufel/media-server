@@ -1,4 +1,5 @@
-export type ShrinkInPlaceSpeed = 1.25 | 1.5 | 2
+/** 1 = não mexe na velocidade, só recodifica. */
+export type ShrinkInPlaceSpeed = 1 | 1.25 | 1.5 | 2
 export type ShrinkInPlaceCodec = 'auto' | 'h264_nvenc' | 'libx264' | 'hevc_nvenc' | 'libx265'
 /** fast = antigo (rápido, perde detalhe); balanced = predefinido; high = maior ficheiro. */
 export type ShrinkQuality = 'fast' | 'balanced' | 'high'
@@ -47,7 +48,7 @@ export function normalizeShrinkQuality(raw: unknown): ShrinkQuality {
   return SHRINK_IN_PLACE_PARAMS_DEFAULT.quality
 }
 
-export const SHRINK_IN_PLACE_SPEED_OPTIONS: ShrinkInPlaceSpeed[] = [1.25, 1.5, 2]
+export const SHRINK_IN_PLACE_SPEED_OPTIONS: ShrinkInPlaceSpeed[] = [1, 1.25, 1.5, 2]
 
 export const SHRINK_IN_PLACE_HEIGHT_OPTIONS: number[] = [480, 720, 1080, 1440]
 
@@ -68,7 +69,7 @@ export const SHRINK_IN_PLACE_CODEC_OPTIONS: { value: ShrinkInPlaceCodec; label: 
 
 function normalizeSpeed(raw: unknown): ShrinkInPlaceSpeed {
   const n = Number(raw)
-  if (n === 1.25 || n === 1.5 || n === 2) return n
+  if (n === 1 || n === 1.25 || n === 1.5 || n === 2) return n
   return SHRINK_IN_PLACE_PARAMS_DEFAULT.speed
 }
 

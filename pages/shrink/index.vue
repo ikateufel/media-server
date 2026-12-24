@@ -220,7 +220,7 @@
         <label class="shrink-field">
           <span class="shrink-label">Velocidade</span>
           <select v-model="speed" class="admin-input">
-            <option :value="1">1×</option>
+            <option :value="1">1× (só recodifica)</option>
             <option :value="1.25">1.25×</option>
             <option :value="1.5">1.5×</option>
             <option :value="2">2×</option>

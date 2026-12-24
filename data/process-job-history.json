@@ -1,6 +1,19 @@
 {
   "items": [
     {
+      "id": "trailer-1798118771440-yiwvcry",
+      "kind": "trailer",
+      "status": "done",
+      "session": 9,
+      "mainRel": "Getting.Laid.To.Rest.[Pure.Taboo.2026].XXX.WEB-DL.1440p.MP4-P2P.[XC]/Getting_Laid_to_Rest_2K.mp4",
+      "label": "h_downloaded",
+      "startedAt": 1798118722624,
+      "endedAt": 1798118771440,
+      "trailerRel": "trailers/Getting.Laid.To.Rest.[Pure.Taboo.2026].XXX.WEB-DL.1440p.MP4-P2P.[XC]/Getting_Laid_to_Rest_2K.mp4",
+      "jobId": "6552d4a0-ed2a-4f94-9e3a-cfce97aca6b7",
+      "log": "[INICIO] trailer Getting.Laid.To.Rest.[Pure.Taboo.2026].XXX.WEB-DL.1440p.MP4-P2P.[XC]/Getting_Laid_to_Rest_2K.mp4\n====================================================\n  TRAILER-MAKER v3.9 (mp4 mkv m4v avi mov webm wmv na raiz - saida trailers\\*.mp4)\n  TRAILER temp: E:\\User\\Projetos\\pessoais\\video_player\\data\\bat-work\\trailer\\job-e6a03e50-06c7-44bc-b52c-4f6e2ac2dd11\n  COLETA PADRAO: cortes de 12s + ultimos 15s a 1x, teto 90s de saida (video shrinkado: velocidade descontada)\n====================================================\n[INFO] Encoder de video: h264_nvenc preset p4 (sem B-frames, fallback libx264 por corte).\n[PROCESSANDO] H:\\temp\\note_h\\downloaded\\Getting.Laid.To.Rest.[Pure.Taboo.2026].XXX.WEB-DL.1440p.MP4-P2P.[XC]\\Getting_Laid_to_Rest_2K.mp4\n[INFO] video ja shrinkado (vp_shrink_speed=1.5) - trailer a 1x em vez de 1x, cortes de 12s.\n[META] padrao: filme ~3146s (ffprobe 3146.566667) - 6 cortes de 12s + 15s finais a 1x (origem 87s, teto saida 90s)\n[UNIR] a juntar 7 segmentos (copia rapida -c copy)...\n[OK] trailers\\Getting_Laid_to_Rest_2K.mp4 criado (87.588086s, 7 cortes a 1x).\n\"Trailer finished\"\n[OK] trailer concluído."
+    },
+    {
       "id": "shrink-1798088667963-0ltyuxk",
       "kind": "shrink",
       "status": "done",

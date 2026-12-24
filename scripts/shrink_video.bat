@@ -315,7 +315,12 @@ goto :meta_done
 :meta_unknown_h
 echo [META] altura origem desconhecida — scale max %H_OUT%px, %vel%x continuo
 :meta_done
-set "META_ARGS=-metadata vp_shrink=1 -metadata vp_shrink_speed=%vel% -metadata vp_shrink_height=%H_OUT% -metadata vp_shrink_codec=%CODEC_MODE%"
+rem 1x sobre video ja shrinkado: mantem a marca da velocidade real (o trailer desconta-a).
+set "VEL_TAG=%vel%"
+set "_PREV_SPEED="
+if "%vel%"=="1.0" call :probe_tag_speed "%ORIG%" _PREV_SPEED
+if defined _PREV_SPEED set "VEL_TAG=%_PREV_SPEED%"
+set "META_ARGS=-metadata vp_shrink=1 -metadata vp_shrink_speed=%VEL_TAG% -metadata vp_shrink_height=%H_OUT% -metadata vp_shrink_codec=%CODEC_MODE%"
 if defined SRC_VCODEC set "META_ARGS=%META_ARGS% -metadata vp_shrink_src_codec=%SRC_VCODEC%"
 set "META_ARGS=%META_ARGS% -metadata vp_shrink_bitrate_mode=fast"
 if not defined TARGET_A_K set "TARGET_A_K=128"
@@ -1002,7 +1007,7 @@ if not defined TARGET_V_K (
     echo [AVISO] bitrate origem desconhecido — mantem 1a passagem rapida
     exit /b 0
 )
-set "META_ARGS=-metadata vp_shrink=1 -metadata vp_shrink_speed=%vel% -metadata vp_shrink_height=%H_OUT% -metadata vp_shrink_codec=%CODEC_MODE%"
+set "META_ARGS=-metadata vp_shrink=1 -metadata vp_shrink_speed=%VEL_TAG% -metadata vp_shrink_height=%H_OUT% -metadata vp_shrink_codec=%CODEC_MODE%"
 if defined SRC_VCODEC set "META_ARGS=%META_ARGS% -metadata vp_shrink_src_codec=%SRC_VCODEC%"
 if defined TARGET_V_K set "META_ARGS=%META_ARGS% -metadata vp_shrink_target_v_kbps=%TARGET_V_K%"
 set "META_ARGS=%META_ARGS% -metadata vp_shrink_bitrate_mode=quality-match"
@@ -1169,7 +1174,7 @@ if /I "%SPD%"=="2.0" (
     set "vel=2.0"
     exit /b 0
 )
-echo [ERRO] Velocidade invalida: %~1  ^(use 1.25, 1.5 ou 2^)
+echo [ERRO] Velocidade invalida: %~1  ^(use 1, 1.25, 1.5 ou 2^)
 exit /b 1
 
 :cap_speed_for_small_file
