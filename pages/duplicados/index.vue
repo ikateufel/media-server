@@ -252,7 +252,7 @@
               @open-move="openMoveDialog(v)"
               @open-editor="openEditorFor(v)"
               @open-trailer-reprocess="enqueueTrailerReprocess(v)"
-              @open-trailer-editor="openEditorFor(v, '/trailer-editor')"
+              @open-trailer-editor="openTrailerEditor(v)"
               @open-shrink="openShrinkDialog(v)"
               @delete-title="deleteVideoTitle(v)"
               @reveal="revealVideo(v)"
@@ -349,6 +349,13 @@
       Confirma que «Sessão» está vazio (todas) e volta a correr.
     </p>
     </div>
+
+    <TrailerEditorDialog
+      v-if="trailerEditorTarget"
+      :session="trailerEditorTarget.session"
+      :file="trailerEditorTarget.file"
+      @close="trailerEditorTarget = null"
+    />
   </div>
 
   <Teleport to="body">
@@ -1061,7 +1068,7 @@ function hideTagsFor(v: DupVideo) {
   tagInputOpen[key] = false
 }
 
-function openEditorFor(v: DupVideo, page = '/editor') {
+function openEditorFor(v: DupVideo) {
   const meta = cardMeta(v)
   if (!meta?.mainRel) {
     err.value = 'Sem ficheiro completo para o editor.'
@@ -1070,7 +1077,17 @@ function openEditorFor(v: DupVideo, page = '/editor') {
   const q = new URLSearchParams()
   q.set('session', String(titleRef(v).session))
   q.set('file', meta.mainRel)
-  navigateTo(`${page}?${q.toString()}`)
+  navigateTo(`/editor?${q.toString()}`)
+}
+
+const TrailerEditorDialog = defineAsyncComponent(() => import('~/components/trailer/TrailerEditorDialog.vue'))
+const trailerEditorTarget = ref<{ session: number; file: string } | null>(null)
+
+async function openTrailerEditor(v: DupVideo) {
+  const info = await ensureMainRel(v)
+  if (!info?.mainRel) return
+  pauseAllDupVideos()
+  trailerEditorTarget.value = { session: titleRef(v).session, file: info.mainRel }
 }
 
 function openMoveDialog(v: DupVideo) {

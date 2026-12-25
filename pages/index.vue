@@ -639,7 +639,7 @@
           @open-move="openMoveTitleDialog()"
           @open-editor="openCurrentVideoInEditor"
           @open-trailer-reprocess="openTrailerReprocessDialog"
-          @open-trailer-editor="openCurrentVideoInTrailerEditor"
+          @open-trailer-editor="openTrailerEditorDialog"
           @open-shrink="openShrinkInPlaceDialog"
           @delete-title="focusedIndex !== null && deleteTitleAtIndex(focusedIndex)"
           @reveal="revealPlayingFileInExplorer"
@@ -704,7 +704,7 @@
           @open-move="openMoveTitleDialog()"
           @open-editor="openCurrentVideoInEditor"
           @open-trailer-reprocess="openTrailerReprocessDialog"
-          @open-trailer-editor="openCurrentVideoInTrailerEditor"
+          @open-trailer-editor="openTrailerEditorDialog"
           @open-shrink="openShrinkInPlaceDialog"
           @delete-title="activeIndex !== null && deleteTitleAtIndex(activeIndex)"
           @reveal="revealPlayingFileInExplorer"
@@ -2290,6 +2290,13 @@
       @clear-pending="clearPendingTrailerQueue"
       @clear-finished="clearFinishedTrailerQueue"
     />
+    <TrailerEditorDialog
+      v-if="trailerEditorTarget"
+      :session="trailerEditorTarget.session"
+      :file="trailerEditorTarget.file"
+      @close="closeTrailerEditorDialog"
+    />
+
     <ShrinkInPlaceDialog
       :open="shrinkInPlaceDialogOpen"
       :file-label="editorOpenEntry?.mainFilename || ''"
@@ -2315,6 +2322,7 @@ import PlayerChromeToolbar from '~/components/player/PlayerChromeToolbar.vue'
 import type { PlayerChromeTitle } from '~/components/player/PlayerChromeToolbar.vue'
 import ShrinkJobProgressPanel from '~/components/player/ShrinkJobProgressPanel.vue'
 import ShrinkInPlaceDialog from '~/components/player/ShrinkInPlaceDialog.vue'
+import { onTrailerCompileEnd } from '~/composables/useTrailerCompile'
 import TrailerReprocessDialog from '~/components/player/TrailerReprocessDialog.vue'
 import {
   MEMORABLE_TAG_NAME,
@@ -6953,14 +6961,41 @@ function openCurrentVideoInEditor() {
   void navigateTo(`/editor?${q.toString()}`)
 }
 
-function openCurrentVideoInTrailerEditor() {
+const TrailerEditorDialog = defineAsyncComponent(() => import('~/components/trailer/TrailerEditorDialog.vue'))
+const trailerEditorTarget = ref<{ session: number; file: string } | null>(null)
+
+function openTrailerEditorDialog() {
   const entry = editorOpenEntry.value
   if (!entry?.hasMain) return
-  const q = new URLSearchParams()
-  q.set('session', String(libSession(entry)))
-  q.set('file', entry.mainRel.replace(/\\/g, '/'))
-  void navigateTo(`/trailer-editor?${q.toString()}`)
+  pauseStageForJobDialog()
+  trailerEditorTarget.value = { session: libSession(entry), file: entry.mainRel.replace(/\\/g, '/') }
 }
+
+function closeTrailerEditorDialog() {
+  trailerEditorTarget.value = null
+  if (!refreshStageTrailerUrl()) resumeStageAfterJobDialog()
+}
+
+/** Trailer do palco regravado: o URL mudou, por isso o <video> é remontado já com o novo. */
+function refreshStageTrailerUrl(): boolean {
+  const cur = previewUrl.value ? parseApiVideoUrl(previewUrl.value) : null
+  if (!cur) return false
+  const next = apiVideoUrl(cur.rel, cur.session)
+  if (next === previewUrl.value) return false
+  previewUrl.value = next
+  return true
+}
+
+onTrailerCompileEnd((job) => {
+  // Com o editor aberto o palco espera pelo fecho, para não tocar por trás.
+  if (trailerEditorTarget.value) return
+  if (job.status === 'done') {
+    refreshStageTrailerUrl()
+    showToast('Trailer gerado.')
+  } else if (job.status === 'failed') {
+    showToast(`O trailer falhou: ${job.error ?? 'erro desconhecido'}`, 'error')
+  }
+})
 
 function applyTrailerQueueState(state: TrailerQueueServerState) {
   trailerQueue.value = Array.isArray(state.items)

@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 /** Velocidades comuns de reprodução */
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 0.8, 1, 1.25, 1.5, 1.75, 2] as const
 
@@ -165,7 +166,7 @@ function readReplacedTrailers(): Record<string, number> {
 /** Trailer regravado no mesmo caminho: muda o URL para não tocar a versão antiga em cache. */
 export function markTrailerReplaced(rel: string, session: number) {
   const next = { ...readReplacedTrailers(), [`${session}|${rel}`]: Date.now() }
-  replacedTrailers = next
+  replacedTrailers.value = next
   try {
     localStorage.setItem(REPLACED_TRAILERS_KEY, JSON.stringify(next))
   } catch {
@@ -173,11 +174,12 @@ export function markTrailerReplaced(rel: string, session: number) {
   }
 }
 
-let replacedTrailers: Record<string, number> | null = null
+/** Reactivo: capas e cartões à vista trocam para o trailer novo sem recarregar a página. */
+const replacedTrailers = shallowRef<Record<string, number> | null>(null)
 function replacedTrailerVersion(rel: string, session: number): number | undefined {
   if (typeof window === 'undefined') return undefined
-  replacedTrailers ??= readReplacedTrailers()
-  return replacedTrailers[`${session}|${rel}`]
+  replacedTrailers.value ??= readReplacedTrailers()
+  return replacedTrailers.value[`${session}|${rel}`]
 }
 
 /** Lê `rel` e `session` de um URL criado por {@link apiVideoUrl} (path relativo ou absoluto). */

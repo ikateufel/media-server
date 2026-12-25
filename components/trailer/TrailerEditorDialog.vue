@@ -1,274 +1,282 @@
 <template>
-  <div class="te">
-    <header class="te-head">
-      <NuxtLink :to="backHref" class="te-back">← Reprodutor</NuxtLink>
-      <h1 class="te-title">Editor de trailer</h1>
-      <span v-if="info" class="te-file" :title="info.file">{{ info.title }}</span>
-      <NuxtLink to="/historico" class="te-back te-head-end">Histórico</NuxtLink>
-    </header>
+  <!-- <dialog> nativo: fica por cima de tudo e torna a página de trás inerte, sem a desmontar. -->
+  <dialog
+    ref="dialogEl"
+    class="te-dialog"
+    aria-label="Editor de trailer"
+    @cancel.prevent="requestClose"
+    @close="requestClose"
+    @pointerdown="downOnBackdrop = $event.target === dialogEl"
+    @click="onBackdropClick"
+  >
+    <div class="te">
+      <header class="te-head">
+        <h1 class="te-title">Editor de trailer</h1>
+        <span class="te-file" :title="props.file">{{ info?.title ?? props.file }}</span>
+        <button type="button" class="te-btn te-btn--sm te-head-end" title="Fechar (Esc)" @click="requestClose">Fechar</button>
+      </header>
 
-    <div v-if="!info" class="te-empty">
-      <p v-if="loading">A abrir o vídeo…</p>
-      <template v-else>
-        <p v-if="loadError" class="te-err" role="alert">{{ loadError }}</p>
-        <p>Abra um vídeo no reprodutor e clique na <strong>tesoura</strong> para montar o trailer dele.</p>
-        <NuxtLink to="/" class="te-btn te-btn--primary">Ir para o reprodutor</NuxtLink>
-      </template>
-    </div>
+      <div v-if="!info" class="te-empty">
+        <p v-if="loading">A abrir o vídeo…</p>
+        <template v-else>
+          <p class="te-err" role="alert">{{ loadError }}</p>
+          <button type="button" class="te-btn" @click="requestClose">Fechar</button>
+        </template>
+      </div>
 
-    <main v-else class="te-main">
-      <section class="te-left">
-        <div class="te-stage" @click="onStageClick">
-          <video
-            ref="videoA"
-            class="te-video"
-            :class="{ 'te-video--off': frontIsB }"
-            :src="videoSrc"
-            preload="auto"
-            playsinline
-            @error="onVideoError"
-            @play="onPlayState"
-            @pause="onPlayState"
-            @seeked="onSeeked"
-          />
-          <!-- Só existe durante a prévia: já vai posicionado no trecho seguinte, por isso o corte não engasga. -->
-          <video
-            v-if="videoBSrc"
-            ref="videoB"
-            class="te-video"
-            :class="{ 'te-video--off': !frontIsB }"
-            :src="videoBSrc"
-            preload="auto"
-            playsinline
-          />
-          <div v-if="unplayable" class="te-still">
-            <img v-if="stillUrl && frames.ready.has(stillUrl)" :src="stillUrl" alt="" />
-            <p>O navegador não reproduz este formato. Dá para montar o trailer pelas cenas na mesma.</p>
-          </div>
-          <span v-if="previewing" class="te-stage-tag">Prévia · trecho {{ previewIndex + 1 }} de {{ clips.length }}</span>
-          <span v-else-if="resultUrl" class="te-stage-tag">Trailer gerado</span>
-        </div>
-
-        <div class="te-transport">
-          <button type="button" class="te-btn" :disabled="unplayable" @click="togglePlay">
-            {{ playing ? 'Pausar' : 'Tocar' }}
-          </button>
-          <span class="te-time"><span ref="timeLabel">0:00.0</span> / {{ formatTime(stageDuration) }}</span>
-          <template v-if="!resultUrl">
-            <button type="button" class="te-btn te-btn--primary" :disabled="previewing" @click="addAtPlayhead">
-              + Trecho daqui
-            </button>
-            <div class="te-seg" role="group" aria-label="Duração de cada trecho novo">
-              <button
-                v-for="s in CLIP_LENGTHS"
-                :key="s"
-                type="button"
-                :aria-pressed="clipLen === s"
-                @click="clipLen = s"
-              >
-                {{ s }}s
-              </button>
+      <main v-else class="te-main">
+        <section class="te-left">
+          <div class="te-stage" @click="onStageClick">
+            <video
+              ref="videoA"
+              class="te-video"
+              :class="{ 'te-video--off': frontIsB }"
+              :src="videoSrc"
+              preload="auto"
+              playsinline
+              @error="onVideoError"
+              @play="onPlayState"
+              @pause="onPlayState"
+              @seeked="onSeeked"
+            />
+            <!-- Só existe durante a prévia: já vai posicionado no trecho seguinte, por isso o corte não engasga. -->
+            <video
+              v-if="videoBSrc"
+              ref="videoB"
+              class="te-video"
+              :class="{ 'te-video--off': !frontIsB }"
+              :src="videoBSrc"
+              preload="auto"
+              playsinline
+            />
+            <div v-if="unplayable" class="te-still">
+              <img v-if="stillUrl && frames.ready.has(stillUrl)" :src="stillUrl" alt="" />
+              <p>O navegador não reproduz este formato. Dá para montar o trailer pelas cenas na mesma.</p>
             </div>
-            <span v-if="markIn !== null" class="te-markin">
-              Início em {{ formatTime(markIn) }} — tecle O no fim
-            </span>
-          </template>
-          <button v-else type="button" class="te-btn" @click="closeResult">Voltar à edição</button>
-        </div>
+            <span v-if="previewing" class="te-stage-tag">Prévia · trecho {{ previewIndex + 1 }} de {{ clips.length }}</span>
+            <span v-else-if="resultUrl" class="te-stage-tag">Trailer gerado</span>
+          </div>
 
-        <template v-if="!resultUrl">
-          <div
-            ref="track"
-            class="te-track"
-            role="slider"
-            aria-label="Posição no vídeo"
-            :aria-valuemin="0"
-            :aria-valuemax="Math.round(info.duration)"
-            :aria-valuenow="Math.round(coarseTime)"
-            @pointerdown="onTrackDown"
-            @pointermove="onTrackMove"
-            @pointerup="onTrackUp"
-            @pointercancel="onTrackUp"
-            @pointerleave="hover = null"
-          >
-            <i
+          <div class="te-transport">
+            <button type="button" class="te-btn" :disabled="unplayable" @click="togglePlay">
+              {{ playing ? 'Pausar' : 'Tocar' }}
+            </button>
+            <span class="te-time"><span ref="timeLabel">0:00.0</span> / {{ formatTime(stageDuration) }}</span>
+            <template v-if="!resultUrl">
+              <button type="button" class="te-btn te-btn--primary" :disabled="previewing" @click="addAtPlayhead">
+                + Trecho daqui
+              </button>
+              <div class="te-seg" role="group" aria-label="Duração de cada trecho novo">
+                <button
+                  v-for="s in CLIP_LENGTHS"
+                  :key="s"
+                  type="button"
+                  :aria-pressed="clipLen === s"
+                  @click="clipLen = s"
+                >
+                  {{ s }}s
+                </button>
+              </div>
+              <span v-if="markIn !== null" class="te-markin">
+                Início em {{ formatTime(markIn) }} — tecle O no fim
+              </span>
+            </template>
+            <button v-else type="button" class="te-btn" @click="closeResult">Voltar à edição</button>
+          </div>
+
+          <template v-if="!resultUrl">
+            <div
+              ref="track"
+              class="te-track"
+              role="slider"
+              aria-label="Posição no vídeo"
+              :aria-valuemin="0"
+              :aria-valuemax="Math.round(info.duration)"
+              :aria-valuenow="Math.round(coarseTime)"
+              @pointerdown="onTrackDown"
+              @pointermove="onTrackMove"
+              @pointerup="onTrackUp"
+              @pointercancel="onTrackUp"
+              @pointerleave="hover = null"
+            >
+              <i
+                v-for="(c, i) in clips"
+                :key="c.id"
+                class="te-mark"
+                :class="{ 'te-mark--sel': c.id === selectedId }"
+                :style="{ left: pct(c.start), width: pct(c.end - c.start) }"
+                :title="`Trecho ${i + 1}`"
+              />
+              <i ref="playhead" class="te-playhead" />
+              <div v-if="hover" class="te-hover" :style="{ left: `${hover.x}px` }">
+                <img v-if="hover.url && frames.ready.has(hover.url)" :src="hover.url" alt="" />
+                <span>{{ formatTime(hover.t) }}</span>
+              </div>
+            </div>
+
+            <!-- Num filme de 2 h um trecho de 5 s tem menos de 1 px na barra acima: o ajuste é feito aqui, ampliado. -->
+            <div v-if="selected" class="te-fine">
+              <div class="te-fine-side">
+                <span>Início {{ formatTime(selected.start) }}</span>
+                <button type="button" class="te-btn te-btn--sm" aria-label="Início 0,5 s antes" @click="nudge('start', -0.5)">−½s</button>
+                <button type="button" class="te-btn te-btn--sm" aria-label="Início 0,5 s depois" @click="nudge('start', 0.5)">+½s</button>
+              </div>
+              <div ref="fineTrack" class="te-fine-track">
+                <div
+                  class="te-fine-clip"
+                  :style="{ left: finePct(selected.start), width: `calc(${finePct(selected.end)} - ${finePct(selected.start)})` }"
+                  @pointerdown="onFineDown($event, 'move')"
+                  @pointermove="onFineMove"
+                  @pointerup="onFineUp"
+                  @pointercancel="onFineUp"
+                >
+                  <b class="te-grip te-grip--l" @pointerdown.stop="onFineDown($event, 'start')" />
+                  <span>{{ (selected.end - selected.start).toFixed(1) }}s</span>
+                  <b class="te-grip te-grip--r" @pointerdown.stop="onFineDown($event, 'end')" />
+                </div>
+                <i ref="finePlayhead" class="te-playhead" />
+              </div>
+              <div class="te-fine-side">
+                <button type="button" class="te-btn te-btn--sm" aria-label="Fim 0,5 s antes" @click="nudge('end', -0.5)">−½s</button>
+                <button type="button" class="te-btn te-btn--sm" aria-label="Fim 0,5 s depois" @click="nudge('end', 0.5)">+½s</button>
+                <span>Fim {{ formatTime(selected.end) }}</span>
+              </div>
+            </div>
+
+            <div class="te-scenes-head">
+              <h2>Cenas</h2>
+              <span class="te-muted">Clique numa cena para pôr no trailer</span>
+              <div class="te-seg te-head-end" role="group" aria-label="Quantidade de cenas">
+                <button
+                  v-for="d in DENSITIES"
+                  :key="d.n"
+                  type="button"
+                  :aria-pressed="density === d.n"
+                  @click="density = d.n"
+                >
+                  {{ d.label }}
+                </button>
+              </div>
+            </div>
+            <div class="te-scenes">
+              <div v-for="s in scenes" :key="s.t" class="te-scene" :class="{ 'te-scene--on': sceneClip.has(s.t) }">
+                <button type="button" class="te-scene-main" :aria-label="`Cena em ${formatTime(s.t)}`" @click="onSceneClick(s.t)">
+                  <img v-if="frames.ready.has(s.url)" :src="s.url" alt="" decoding="async" />
+                  <span class="te-scene-time">{{ formatTime(s.t).replace(/\.\d$/, '') }}</span>
+                  <span v-if="sceneClip.has(s.t)" class="te-scene-n">{{ sceneClip.get(s.t)! + 1 }}</span>
+                </button>
+                <button
+                  v-if="sceneClip.has(s.t)"
+                  type="button"
+                  class="te-x"
+                  aria-label="Tirar do trailer"
+                  title="Tirar do trailer"
+                  @click="removeClip(clips[sceneClip.get(s.t)!]!.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <aside class="te-side">
+          <div class="te-side-head">
+            <h2>Trailer</h2>
+            <strong class="te-total" :class="{ 'te-total--over': totalOut > TRAILER_TARGET_SEC * 1.34 }">
+              {{ formatTime(totalOut) }}
+            </strong>
+            <span class="te-muted">de ~{{ formatTime(TRAILER_TARGET_SEC).replace('.0', '') }}</span>
+          </div>
+          <div class="te-meter"><i :style="{ width: `${Math.min(100, (totalOut / TRAILER_TARGET_SEC) * 100)}%` }" /></div>
+
+          <div class="te-tools">
+            <button type="button" class="te-btn te-btn--sm" title="Espalha trechos pelo filme inteiro" @click="suggest">Sugerir trechos</button>
+            <button type="button" class="te-btn te-btn--sm" :disabled="clips.length < 2 || sorted" @click="sortByTime">Ordem do filme</button>
+            <button type="button" class="te-btn te-btn--sm" :disabled="!undoStack.length" title="Ctrl+Z" @click="undo">Desfazer</button>
+            <button type="button" class="te-btn te-btn--sm" :disabled="!redoStack.length" title="Ctrl+Shift+Z" @click="redo">Refazer</button>
+            <button type="button" class="te-btn te-btn--sm" :disabled="!clips.length" @click="clearAll">Limpar</button>
+          </div>
+
+          <ol v-if="clips.length" ref="listEl" class="te-list">
+            <li
               v-for="(c, i) in clips"
               :key="c.id"
-              class="te-mark"
-              :class="{ 'te-mark--sel': c.id === selectedId }"
-              :style="{ left: pct(c.start), width: pct(c.end - c.start) }"
-              :title="`Trecho ${i + 1}`"
-            />
-            <i ref="playhead" class="te-playhead" />
-            <div v-if="hover" class="te-hover" :style="{ left: `${hover.x}px` }">
-              <img v-if="hover.url && frames.ready.has(hover.url)" :src="hover.url" alt="" />
-              <span>{{ formatTime(hover.t) }}</span>
-            </div>
-          </div>
-
-          <!-- Num filme de 2 h um trecho de 5 s tem menos de 1 px na barra acima: o ajuste é feito aqui, ampliado. -->
-          <div v-if="selected" class="te-fine">
-            <div class="te-fine-side">
-              <span>Início {{ formatTime(selected.start) }}</span>
-              <button type="button" class="te-btn te-btn--sm" aria-label="Início 0,5 s antes" @click="nudge('start', -0.5)">−½s</button>
-              <button type="button" class="te-btn te-btn--sm" aria-label="Início 0,5 s depois" @click="nudge('start', 0.5)">+½s</button>
-            </div>
-            <div ref="fineTrack" class="te-fine-track">
-              <div
-                class="te-fine-clip"
-                :style="{ left: finePct(selected.start), width: `calc(${finePct(selected.end)} - ${finePct(selected.start)})` }"
-                @pointerdown="onFineDown($event, 'move')"
-                @pointermove="onFineMove"
-                @pointerup="onFineUp"
-                @pointercancel="onFineUp"
-              >
-                <b class="te-grip te-grip--l" @pointerdown.stop="onFineDown($event, 'start')" />
-                <span>{{ (selected.end - selected.start).toFixed(1) }}s</span>
-                <b class="te-grip te-grip--r" @pointerdown.stop="onFineDown($event, 'end')" />
-              </div>
-              <i ref="finePlayhead" class="te-playhead" />
-            </div>
-            <div class="te-fine-side">
-              <button type="button" class="te-btn te-btn--sm" aria-label="Fim 0,5 s antes" @click="nudge('end', -0.5)">−½s</button>
-              <button type="button" class="te-btn te-btn--sm" aria-label="Fim 0,5 s depois" @click="nudge('end', 0.5)">+½s</button>
-              <span>Fim {{ formatTime(selected.end) }}</span>
-            </div>
-          </div>
-
-          <div class="te-scenes-head">
-            <h2>Cenas</h2>
-            <span class="te-muted">Clique numa cena para pôr no trailer</span>
-            <div class="te-seg te-head-end" role="group" aria-label="Quantidade de cenas">
-              <button
-                v-for="d in DENSITIES"
-                :key="d.n"
-                type="button"
-                :aria-pressed="density === d.n"
-                @click="density = d.n"
-              >
-                {{ d.label }}
-              </button>
-            </div>
-          </div>
-          <div class="te-scenes">
-            <div v-for="s in scenes" :key="s.t" class="te-scene" :class="{ 'te-scene--on': sceneClip.has(s.t) }">
-              <button type="button" class="te-scene-main" :aria-label="`Cena em ${formatTime(s.t)}`" @click="onSceneClick(s.t)">
-                <img v-if="frames.ready.has(s.url)" :src="s.url" alt="" decoding="async" />
-                <span class="te-scene-time">{{ formatTime(s.t).replace(/\.\d$/, '') }}</span>
-                <span v-if="sceneClip.has(s.t)" class="te-scene-n">{{ sceneClip.get(s.t)! + 1 }}</span>
-              </button>
-              <button
-                v-if="sceneClip.has(s.t)"
-                type="button"
-                class="te-x"
-                aria-label="Tirar do trailer"
-                title="Tirar do trailer"
-                @click="removeClip(clips[sceneClip.get(s.t)!]!.id)"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-        </template>
-      </section>
-
-      <aside class="te-side">
-        <div class="te-side-head">
-          <h2>Trailer</h2>
-          <strong class="te-total" :class="{ 'te-total--over': totalOut > TRAILER_TARGET_SEC * 1.34 }">
-            {{ formatTime(totalOut) }}
-          </strong>
-          <span class="te-muted">de ~{{ formatTime(TRAILER_TARGET_SEC).replace('.0', '') }}</span>
-        </div>
-        <div class="te-meter"><i :style="{ width: `${Math.min(100, (totalOut / TRAILER_TARGET_SEC) * 100)}%` }" /></div>
-
-        <div class="te-tools">
-          <button type="button" class="te-btn te-btn--sm" title="Espalha trechos pelo filme inteiro" @click="suggest">Sugerir trechos</button>
-          <button type="button" class="te-btn te-btn--sm" :disabled="clips.length < 2 || sorted" @click="sortByTime">Ordem do filme</button>
-          <button type="button" class="te-btn te-btn--sm" :disabled="!undoStack.length" title="Ctrl+Z" @click="undo">Desfazer</button>
-          <button type="button" class="te-btn te-btn--sm" :disabled="!redoStack.length" title="Ctrl+Shift+Z" @click="redo">Refazer</button>
-          <button type="button" class="te-btn te-btn--sm" :disabled="!clips.length" @click="clearAll">Limpar</button>
-        </div>
-
-        <ol v-if="clips.length" ref="listEl" class="te-list">
-          <li
-            v-for="(c, i) in clips"
-            :key="c.id"
-            class="te-clip"
-            :class="{
-              'te-clip--sel': c.id === selectedId,
-              'te-clip--live': previewing && previewIndex === i,
-              'te-clip--drag': dragId === c.id,
-              'te-clip--drop': dropIndex === i && dragId !== c.id,
-              'te-clip--drop-after': dropIndex === i && i > clips.findIndex((x) => x.id === dragId),
-            }"
-            tabindex="0"
-            :aria-label="`Trecho ${i + 1}, em ${formatTime(c.start)}`"
-            @keydown.enter.self="selectClip(c.id, true)"
-            @click="onClipClick(c.id)"
-            @pointerdown="onClipDown($event, c.id)"
-            @pointermove="onClipMove"
-            @pointerup="onClipUp"
-            @pointercancel="cancelClipDrag"
-          >
-            <span class="te-clip-n">{{ i + 1 }}</span>
-            <span class="te-clip-thumb">
-              <img v-if="frames.ready.has(frameUrl(c.start))" :src="frameUrl(c.start)" alt="" draggable="false" />
-            </span>
-            <span class="te-clip-info">
-              <span>{{ formatTime(c.start) }}</span>
-              <span class="te-muted">{{ (c.end - c.start).toFixed(1) }}s</span>
-            </span>
-            <button type="button" class="te-btn te-btn--icon" :disabled="i === 0" aria-label="Subir" @click.stop="moveClip(i, i - 1)">↑</button>
-            <button type="button" class="te-btn te-btn--icon" :disabled="i === clips.length - 1" aria-label="Descer" @click.stop="moveClip(i, i + 1)">↓</button>
-            <button type="button" class="te-btn te-btn--icon" aria-label="Remover trecho" @click.stop="removeClip(c.id)">×</button>
-          </li>
-        </ol>
-        <p v-else class="te-list-empty">
-          Nenhum trecho ainda. Clique nas cenas que quer, ou em <strong>Sugerir trechos</strong> e troque as que não gostar.
-        </p>
-
-        <footer class="te-foot">
-          <label class="te-speed">
-            Velocidade
-            <select v-model.number="speed">
-              <option v-for="s in speeds" :key="s" :value="s">{{ String(s).replace('.', ',') }}×</option>
-            </select>
-            <span v-if="info.shrinkSpeed > 1" class="te-muted">já acelerado no shrink</span>
-          </label>
-
-          <div v-if="running" class="te-job" role="status">
-            <div class="te-meter"><i :style="{ width: `${Math.round(job!.progress * 100)}%` }" /></div>
-            <div class="te-job-row">
-              <span>{{ job!.step }} · {{ Math.round(job!.progress * 100) }}%</span>
-              <button type="button" class="te-btn te-btn--sm" @click="cancelJob">Cancelar</button>
-            </div>
-          </div>
-          <template v-else>
-            <p v-if="jobError" class="te-err" role="alert">{{ jobError }}</p>
-            <div v-if="job?.status === 'done'" class="te-done" role="status">
-              <span>Trailer gravado: {{ formatTime(job.outputSec) }}, {{ (job.sizeBytes / 1048576).toFixed(1).replace('.', ',') }} MB</span>
-              <button type="button" class="te-btn te-btn--sm" @click="showResult">Ver resultado</button>
-            </div>
-            <p v-if="job?.warning" class="te-muted">{{ job.warning }}</p>
-            <div class="te-actions">
-              <button type="button" class="te-btn" :disabled="!clips.length || unplayable" @click="togglePreview">
-                {{ previewing ? 'Parar prévia' : 'Ver prévia' }}
-              </button>
-              <button type="button" class="te-btn te-btn--primary" :disabled="!clips.length || starting" @click="compile">
-                {{ info.trailerExists ? 'Substituir trailer' : 'Gerar trailer' }}
-              </button>
-            </div>
-            <p v-if="info.trailerExists" class="te-muted">O trailer atual vai para a Lixeira.</p>
-          </template>
-          <p class="te-keys">
-            <kbd>Espaço</kbd> tocar · <kbd>A</kbd> pôr trecho · <kbd>I</kbd>/<kbd>O</kbd> início/fim ·
-            <kbd>←</kbd><kbd>→</kbd> 5s (<kbd>Shift</kbd> 1s) · <kbd>Del</kbd> remover · <kbd>P</kbd> prévia
+              class="te-clip"
+              :class="{
+                'te-clip--sel': c.id === selectedId,
+                'te-clip--live': previewing && previewIndex === i,
+                'te-clip--drag': dragId === c.id,
+                'te-clip--drop': dropIndex === i && dragId !== c.id,
+                'te-clip--drop-after': dropIndex === i && i > clips.findIndex((x) => x.id === dragId),
+              }"
+              tabindex="0"
+              :aria-label="`Trecho ${i + 1}, em ${formatTime(c.start)}`"
+              @click="onClipClick(c.id)"
+              @pointerdown="onClipDown($event, c.id)"
+              @pointermove="onClipMove"
+              @pointerup="onClipUp"
+              @pointercancel="cancelClipDrag"
+            >
+              <span class="te-clip-n">{{ i + 1 }}</span>
+              <span class="te-clip-thumb">
+                <img v-if="frames.ready.has(frameUrl(c.start))" :src="frameUrl(c.start)" alt="" draggable="false" />
+              </span>
+              <span class="te-clip-info">
+                <span>{{ formatTime(c.start) }}</span>
+                <span class="te-muted">{{ (c.end - c.start).toFixed(1) }}s</span>
+              </span>
+              <button type="button" class="te-btn te-btn--icon" :disabled="i === 0" aria-label="Subir" @click.stop="moveClip(i, i - 1)">↑</button>
+              <button type="button" class="te-btn te-btn--icon" :disabled="i === clips.length - 1" aria-label="Descer" @click.stop="moveClip(i, i + 1)">↓</button>
+              <button type="button" class="te-btn te-btn--icon" aria-label="Remover trecho" @click.stop="removeClip(c.id)">×</button>
+            </li>
+          </ol>
+          <p v-else class="te-list-empty">
+            Nenhum trecho ainda. Clique nas cenas que quer, ou em <strong>Sugerir trechos</strong> e troque as que não gostar.
           </p>
-        </footer>
-      </aside>
-    </main>
-  </div>
+
+          <footer class="te-foot">
+            <label class="te-speed">
+              Velocidade
+              <select v-model.number="speed">
+                <option v-for="s in speeds" :key="s" :value="s">{{ String(s).replace('.', ',') }}×</option>
+              </select>
+              <span v-if="info.shrinkSpeed > 1" class="te-muted">já acelerado no shrink</span>
+            </label>
+
+            <div v-if="running" class="te-job" role="status">
+              <div class="te-meter"><i :style="{ width: `${Math.round(job!.progress * 100)}%` }" /></div>
+              <div class="te-job-row">
+                <span title="Pode fechar o editor: a geração continua">{{ job!.step }} · {{ Math.round(job!.progress * 100) }}%</span>
+                <button type="button" class="te-btn te-btn--sm" @click="cancelJob">Cancelar</button>
+              </div>
+            </div>
+            <template v-else>
+              <p v-if="jobError" class="te-err" role="alert">{{ jobError }}</p>
+              <div v-if="job?.status === 'done'" class="te-done" role="status">
+                <span>Trailer gravado: {{ formatTime(job.outputSec) }}, {{ (job.sizeBytes / 1048576).toFixed(1).replace('.', ',') }} MB</span>
+                <button type="button" class="te-btn te-btn--sm" @click="showResult">Ver resultado</button>
+              </div>
+              <p v-if="job?.warning" class="te-muted">{{ job.warning }}</p>
+              <div class="te-actions">
+                <button type="button" class="te-btn" :disabled="!clips.length || unplayable" @click="togglePreview">
+                  {{ previewing ? 'Parar prévia' : 'Ver prévia' }}
+                </button>
+                <button type="button" class="te-btn te-btn--primary" :disabled="!clips.length || starting" @click="compile">
+                  {{ info.trailerExists ? 'Substituir trailer' : 'Gerar trailer' }}
+                </button>
+              </div>
+              <p v-if="info.trailerExists" class="te-muted">O trailer atual vai para a Lixeira.</p>
+            </template>
+            <p class="te-keys">
+              <kbd>Espaço</kbd> tocar · <kbd>A</kbd> pôr trecho · <kbd>I</kbd>/<kbd>O</kbd> início/fim ·
+              <kbd>←</kbd><kbd>→</kbd> 5s (<kbd>Shift</kbd> 1s) · <kbd>Del</kbd> remover · <kbd>P</kbd> prévia
+            </p>
+          </footer>
+        </aside>
+      </main>
+    </div>
+  </dialog>
 </template>
 
 <script setup lang="ts">
@@ -281,7 +289,7 @@ import {
 } from '#shared/trailerEditor'
 import { formatTime } from '~/composables/useVideoEditor'
 import { useFrameLoader } from '~/composables/useFrameLoader'
-import { markTrailerReplaced } from '~/composables/useVideoFolder'
+import { trackTrailerCompile, trailerCompileFor } from '~/composables/useTrailerCompile'
 
 interface Clip {
   id: number
@@ -296,15 +304,27 @@ const DENSITIES = [
   { n: 192, label: 'Muitas' },
 ] as const
 
-useHead({ title: 'Editor de trailer' })
+const props = defineProps<{ session: number; file: string }>()
+const emit = defineEmits<{ close: [] }>()
 
-const route = useRoute()
+const dialogEl = ref<HTMLDialogElement | null>(null)
+let downOnBackdrop = false
+
+function requestClose() {
+  emit('close')
+}
+/** Só fecha se o gesto começou e acabou no fundo: largar um arrasto lá fora não conta. */
+function onBackdropClick(e: MouseEvent) {
+  if (downOnBackdrop && e.target === dialogEl.value) requestClose()
+  downOnBackdrop = false
+}
+
 const frames = useFrameLoader()
 
 const info = ref<TrailerEditorInfo | null>(null)
 const loading = ref(true)
 const loadError = ref('')
-const session = ref(0)
+const session = computed(() => props.session)
 
 const clips = ref<Clip[]>([])
 const selectedId = ref<number | null>(null)
@@ -335,12 +355,6 @@ const selected = computed(() => clips.value.find((c) => c.id === selectedId.valu
 const totalOut = computed(() => clips.value.reduce((n, c) => n + c.end - c.start, 0) / speed.value)
 const sorted = computed(() => clips.value.every((c, i, a) => i === 0 || a[i - 1]!.start <= c.start))
 const speeds = computed(() => [...new Set([1, 1.25, 1.5, 2, info.value?.defaultSpeed ?? 1.5])].sort((a, b) => a - b))
-const backHref = computed(() =>
-  info.value?.trailerExists
-    ? { path: '/', query: { session: String(session.value), rel: info.value.trailerRel } }
-    : { path: '/' },
-)
-
 function errText(e: unknown, fallback: string): string {
   const x = e as { data?: { message?: string; statusMessage?: string } }
   return x?.data?.message || x?.data?.statusMessage || fallback
@@ -821,7 +835,7 @@ function stopPreview() {
 
 // ------------------------------------------------------------ compilação
 
-const job = ref<TrailerCompileSnapshot | null>(null)
+const job = computed(() => (info.value ? trailerCompileFor(session.value, info.value.file) : null))
 const jobError = ref('')
 const starting = ref(false)
 const running = computed(() => job.value?.status === 'running')
@@ -833,7 +847,7 @@ async function compile() {
   starting.value = true
   jobError.value = ''
   try {
-    job.value = await $fetch<TrailerCompileSnapshot>('/api/admin/trailer-editor-start', {
+    const started = await $fetch<TrailerCompileSnapshot>('/api/admin/trailer-editor-start', {
       method: 'POST',
       body: {
         session: session.value,
@@ -842,7 +856,7 @@ async function compile() {
         clips: clips.value.map(({ start, end }) => ({ start, end })),
       },
     })
-    void poll()
+    void trackTrailerCompile(started)
   } catch (e) {
     jobError.value = errText(e, 'Não foi possível gerar o trailer.')
   } finally {
@@ -850,31 +864,13 @@ async function compile() {
   }
 }
 
-async function poll() {
-  let misses = 0
-  while (alive && job.value?.status === 'running') {
-    await new Promise((r) => setTimeout(r, 400))
-    if (!alive) return
-    try {
-      job.value = await $fetch<TrailerCompileSnapshot>('/api/admin/trailer-editor-status', {
-        query: { jobId: job.value.id },
-      })
-      misses = 0
-    } catch (e) {
-      const gone = (e as { statusCode?: number }).statusCode === 404
-      if (!gone && ++misses < 10) continue
-      job.value = null
-      jobError.value = 'Perdeu-se o contacto com a compilação. Gere o trailer de novo.'
-      return
-    }
-  }
-  if (job.value?.status === 'done') {
-    markTrailerReplaced(job.value.trailerRel, session.value)
-    if (info.value) info.value = { ...info.value, trailerExists: true }
-  } else if (job.value?.status === 'failed') {
-    jobError.value = `O trailer falhou: ${job.value.error ?? 'erro desconhecido'}`
-  }
-}
+watch(
+  () => job.value?.status,
+  (status) => {
+    if (status === 'done' && info.value) info.value = { ...info.value, trailerExists: true }
+    else if (status === 'failed') jobError.value = `O trailer falhou: ${job.value?.error ?? 'erro desconhecido'}`
+  },
+)
 
 async function cancelJob() {
   if (!job.value) return
@@ -901,8 +897,11 @@ async function closeResult() {
 // ------------------------------------------------------------ teclado, rascunho, arranque
 
 function onKey(e: KeyboardEvent) {
+  // Em captura no window: os atalhos do reprodutor (no document) não podem reagir por trás do diálogo.
+  e.stopPropagation()
   if (!info.value) return
   const el = e.target as HTMLElement
+  if (e.key === 'Enter' && el?.classList?.contains('te-clip')) return el.click()
   if (el?.closest?.('input, textarea, select')) return
   const key = e.key.toLowerCase()
   if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
@@ -915,6 +914,11 @@ function onKey(e: KeyboardEvent) {
   if (key === ' ') {
     e.preventDefault()
     return togglePlay()
+  }
+  if (key === 'escape' && markIn.value !== null) {
+    e.preventDefault()
+    markIn.value = null
+    return
   }
   if (resultUrl.value) return
   if (key === 'p') return void togglePreview()
@@ -930,8 +934,7 @@ function onKey(e: KeyboardEvent) {
     const [a, b] = [markIn.value, now()].sort((x, y) => x - y)
     markIn.value = null
     addClip(a!, b!)
-  } else if (key === 'escape') markIn.value = null
-  else if ((key === 'delete' || key === 'backspace') && selectedId.value !== null) {
+  } else if ((key === 'delete' || key === 'backspace') && selectedId.value !== null) {
     e.preventDefault()
     removeClip(selectedId.value)
   }
@@ -995,28 +998,20 @@ watch(
 watch(selectedId, () => void nextTick(paint))
 
 onMounted(async () => {
-  window.addEventListener('keydown', onKey)
+  dialogEl.value?.showModal()
+  window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('pagehide', saveDraft)
-  const file = String(route.query.file ?? '').trim()
-  if (!file) {
-    loading.value = false
-    return
-  }
-  session.value = Number(route.query.session ?? 0) || 0
   try {
     const r = await $fetch<{ info: TrailerEditorInfo; job: TrailerCompileSnapshot | null }>(
       '/api/admin/trailer-editor-info',
-      { query: { session: session.value, file } },
+      { query: { session: props.session, file: props.file } },
     )
     if (!alive) return
     speed.value = r.info.defaultSpeed
     info.value = r.info
     loadDraft()
-    if (r.job) {
-      job.value = r.job
-      void poll()
-    }
+    if (r.job) void trackTrailerCompile(r.job)
   } catch (e) {
     loadError.value = errText(e, 'Não foi possível abrir o vídeo.')
   } finally {
@@ -1026,6 +1021,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   alive = false
+  dialogEl.value?.close()
   if (draftTimer) saveDraft()
   if (stillTimer) clearTimeout(stillTimer)
   if (raf) cancelAnimationFrame(raf)
@@ -1037,13 +1033,28 @@ onBeforeUnmount(() => {
     v.removeAttribute('src')
     v.load()
   }
-  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('keydown', onKey, true)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('pagehide', saveDraft)
 })
 </script>
 
 <style scoped>
+.te-dialog {
+  width: min(96vw, 1700px);
+  max-width: none;
+  height: 94dvh;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #343a47;
+  border-radius: 10px;
+  background: #0c0d10;
+}
+.te-dialog::backdrop {
+  background: rgb(0 0 0 / 0.7);
+}
 .te {
   --line: #2a2e37;
   --panel: #14161b;
@@ -1053,9 +1064,7 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  height: 100dvh;
-  min-height: 0;
+  height: 100%;
   padding: 0.5rem 0.75rem 0.75rem;
   background: #0c0d10;
   color: #e8eaed;
@@ -1083,11 +1092,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   color: var(--muted);
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.te-back {
-  color: #9ecbff;
-  text-decoration: none;
   white-space: nowrap;
 }
 .te-head-end {
@@ -1575,8 +1579,14 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
+  .te-dialog {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
   .te {
-    height: auto;
+    overflow-y: auto;
   }
   .te-main {
     grid-template-columns: minmax(0, 1fr);
